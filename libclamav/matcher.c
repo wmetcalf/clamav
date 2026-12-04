@@ -35,6 +35,7 @@
 #include "clamav.h"
 #include "clamav_rust.h"
 #include "others.h"
+
 #include "matcher-ac.h"
 #include "matcher-bm.h"
 #include "matcher-pcre.h"
@@ -59,6 +60,23 @@
 #include "yara_clam.h"
 #include "yara_exec.h"
 #endif
+
+struct cli_matcher_extra *cli_matcher_extra_ensure(struct cli_matcher *root)
+{
+    if (!root->extra)
+        root->extra = cli_max_calloc(1, sizeof(*root->extra));
+    return root->extra;
+}
+
+void cli_matcher_extra_release(struct cli_matcher *root)
+{
+    if (!root->extra || root->trans_array || root->extra->literal_guard_groups ||
+        root->extra->argon_pcre_atoms || root->extra->argon_pcre_vectorscan ||
+        root->extra->argon_pcre_slots)
+        return;
+    free(root->extra);
+    root->extra = NULL;
+}
 
 #ifdef CLI_PERF_LOGGING
 

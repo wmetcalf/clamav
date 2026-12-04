@@ -410,6 +410,29 @@ set(LIBCLAMAV_SOURCES
 if(ENABLE_SHARED_LIB)
     # The clamav shared library.
     add_library( clamav SHARED )
+    if(ENABLE_ARGON_MATCHER)
+        if(NOT ARGON_MATCH_INCLUDE OR NOT ARGON_MATCH_LIBRARY OR
+                NOT EXISTS "${ARGON_MATCH_INCLUDE}/argon_match.h" OR NOT EXISTS "${ARGON_MATCH_LIBRARY}")
+            message(FATAL_ERROR "Set ARGON_MATCH_LIBRARY and ARGON_MATCH_INCLUDE to a built Argon Matrix C API")
+        endif()
+        target_sources(clamav PRIVATE argon_matcher.c)
+        target_include_directories(clamav PRIVATE "${ARGON_MATCH_INCLUDE}")
+        target_compile_definitions(clamav PRIVATE HAVE_ARGON_MATCHER=1)
+        target_link_libraries(clamav PRIVATE "${ARGON_MATCH_LIBRARY}")
+        if(ENABLE_ARGON_VECTORSCAN)
+            if(NOT ARGON_VECTORSCAN_INCLUDE OR NOT ARGON_VECTORSCAN_LIBRARY OR
+                    NOT EXISTS "${ARGON_VECTORSCAN_INCLUDE}/hs/hs.h" OR NOT EXISTS "${ARGON_VECTORSCAN_LIBRARY}")
+                message(FATAL_ERROR "Set ARGON_VECTORSCAN_LIBRARY and ARGON_VECTORSCAN_INCLUDE to a built Vectorscan library")
+            endif()
+            target_compile_definitions(clamav PRIVATE HAVE_ARGON_VECTORSCAN=1)
+            target_sources(clamav PRIVATE argon_pcre_vectorscan.c)
+            target_include_directories(clamav PRIVATE "${ARGON_VECTORSCAN_INCLUDE}")
+            target_link_libraries(clamav PRIVATE "${ARGON_VECTORSCAN_LIBRARY}")
+            if(ARGON_VECTORSCAN_LIBRARY MATCHES "\\.a$")
+                set_property(TARGET clamav PROPERTY LINKER_LANGUAGE CXX)
+            endif()
+        endif()
+    endif()
     set_target_properties( clamav PROPERTIES
         VERSION ${LIBCLAMAV_VERSION}
         SOVERSION ${LIBCLAMAV_SOVERSION}
@@ -493,6 +516,7 @@ if(ENABLE_SHARED_LIB)
     if(WIN32)
 	    install( FILES $<TARGET_PDB_FILE:clamav> TYPE BIN OPTIONAL COMPONENT libraries )
         if(ENABLE_WINDOWS_INSTALL_THIRDPARTY_DEPENDENCIES)
+            install(CODE "set(_argon_dll_dirs [==[${_argon_dll_dirs}]==])" COMPONENT libraries)
             # Also install shared library (DLL) dependencies
             install( CODE [[
                 file(GET_RUNTIME_DEPENDENCIES
@@ -508,6 +532,7 @@ if(ENABLE_SHARED_LIB)
                         $<TARGET_FILE_DIR:PCRE2::pcre2>
                         $<TARGET_FILE_DIR:LibXml2::LibXml2>
                         $<TARGET_FILE_DIR:JSONC::jsonc>
+                        ${_argon_dll_dirs}
                     POST_EXCLUDE_REGEXES
                         "[cC]:[\\/][wW][iI][nN][dD][oO][wW][sS]"
                 )

@@ -139,6 +139,9 @@ typedef void *fuzzyhashmap_t;
 struct cli_matcher_extra {
     size_t trans_capacity;
     struct cli_ac_guard_group *literal_guard_groups;
+#ifdef ENABLE_PE_DAACHORSE
+    struct cli_pe_daachorse *pe_daachorse;
+#endif
 };
 
 struct cli_matcher {

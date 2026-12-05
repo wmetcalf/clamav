@@ -25,6 +25,7 @@
 
 #include <stdio.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
@@ -554,7 +555,7 @@ static void ac_offer_guard_run(struct ac_guard_group_build *build, struct ac_gua
     build->runs[i] = run;
 }
 
-static void ac_group_guard_runs(struct ac_guard_group_build *build, struct cli_ac_node *node,
+static void ac_group_guard_runs(struct ac_guard_group_build *build, struct cli_ac_list **list,
                                 struct cli_ac_list **heads, unsigned int count)
 {
     unsigned int start, end;
@@ -570,7 +571,7 @@ static void ac_group_guard_runs(struct ac_guard_group_build *build, struct cli_a
 
         if (end - start >= AC_GUARD_GROUP_MIN) {
             struct ac_guard_group_run run = {
-                .link = start ? &heads[start - 1]->next : &node->list,
+                .link = start ? &heads[start - 1]->next : list,
                 .heads = &heads[start],
                 .count = end - start,
                 .skip = skip,
@@ -600,11 +601,10 @@ static void ac_install_guard_groups(struct cli_matcher *root, struct ac_guard_gr
     }
 }
 
-static inline void link_node_lists(struct cli_ac_list **listtable, unsigned int nentries,
-                                   struct ac_guard_group_build *group_build)
+static inline struct cli_ac_list *ac_link_ordered_heads(struct cli_ac_list **listtable, unsigned int nentries,
+                                                        unsigned int *head_count)
 {
     struct cli_ac_list *prev = listtable[0];
-    struct cli_ac_node *node = prev->node;
     unsigned int i, nheads = 1;
 
     /* Link equal patterns in the next_same list (entries are already sorted by partno asc) */
@@ -629,13 +629,54 @@ static inline void link_node_lists(struct cli_ac_list **listtable, unsigned int 
     cli_qsort(listtable, nheads, sizeof(listtable[0]), sort_heads_by_partno_fn);
 
     /* Link heads in the next list */
-    node->list = listtable[0];
     for (i = 1; i < nheads; i++)
         listtable[i - 1]->next = listtable[i];
     listtable[nheads - 1]->next = NULL;
-    if (group_build)
-        ac_group_guard_runs(group_build, node, listtable, nheads);
+    *head_count = nheads;
+    return listtable[0];
 }
+
+static inline void link_node_lists(struct cli_ac_list **listtable, unsigned int nentries,
+                                   struct ac_guard_group_build *group_build)
+{
+    struct cli_ac_node *node = listtable[0]->node;
+    unsigned int heads;
+    node->list = ac_link_ordered_heads(listtable, nentries, &heads);
+    if (group_build)
+        ac_group_guard_runs(group_build, &node->list, listtable, heads);
+}
+
+static struct ac_guard_group_build ac_group_setup(struct cli_matcher *root, unsigned int list_count)
+{
+    const char *guard = getenv("CLAMAV_LITERAL_GUARD");
+    const char *guard_trace = getenv("CLAMAV_LITERAL_GUARD_TRACE");
+    const char *guard_group = getenv("CLAMAV_LITERAL_GUARD_GROUP");
+    bool use_guard = guard && !strcmp(guard, "1");
+    bool use_group = use_guard && guard_group && !strcmp(guard_group, "1");
+    size_t budget = AC_GUARD_GROUP_BUDGET;
+    if (use_group) {
+        const char *cap = getenv("CLAMAV_LITERAL_GUARD_GROUP_CAP_BYTES");
+        if (cap && *cap) {
+            char *end;
+            unsigned long parsed = strtoul(cap, &end, 10);
+            if (!*end)
+                budget = MIN(parsed, budget);
+        }
+    }
+    struct ac_guard_group_build group_build = {.budget = budget};
+    if (use_group && cli_matcher_extra_ensure(root)) {
+        size_t min_group_bytes = ac_guard_group_size(AC_GUARD_GROUP_MIN, 2 * AC_GUARD_GROUP_MIN);
+        group_build.capacity = MIN(list_count / AC_GUARD_GROUP_MIN, budget / min_group_bytes);
+        if (group_build.capacity)
+            group_build.runs = cli_max_calloc(group_build.capacity, sizeof(group_build.runs[0]));
+    }
+    root->literal_group_trace = use_group && guard_trace && !strcmp(guard_trace, "1");
+    return group_build;
+}
+
+#ifdef ENABLE_PE_DAACHORSE
+#include "matcher-ac-pe.inc"
+#endif
 
 static void link_lists(struct cli_matcher *root, struct ac_guard_group_build *group_build)
 {
@@ -843,6 +884,10 @@ cl_error_t cli_ac_addpatt(struct cli_matcher *root, struct cli_ac_patt *pattern)
 
     pattern->depth = len;
 
+#ifdef ENABLE_PE_DAACHORSE
+    if (root->extra && root->extra->pe_daachorse)
+        return CL_SUCCESS;
+#endif
     return cli_ac_addpatt_recursive(root, pattern, root->ac_root, 0, len);
 }
 
@@ -990,6 +1035,10 @@ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
     if (!root)
         return CL_EMALFDB;
 
+#ifdef ENABLE_PE_DAACHORSE
+    if (root->extra && root->extra->pe_daachorse)
+        return pe_daachorse_build(root);
+#endif
     if (!(root->ac_root)) {
         cli_dbgmsg("cli_ac_buildtrie: AC pattern matcher is not initialised\n");
         return CL_SUCCESS;
@@ -998,37 +1047,15 @@ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
     if (root->filter)
         cli_dbgmsg("Using filter for trie %d\n", root->type);
 
-    const char *guard = getenv("CLAMAV_LITERAL_GUARD");
-    const char *guard_trace = getenv("CLAMAV_LITERAL_GUARD_TRACE");
-    const char *guard_group = getenv("CLAMAV_LITERAL_GUARD_GROUP");
-    bool use_guard = guard && !strcmp(guard, "1");
-    bool use_group = use_guard && guard_group && !strcmp(guard_group, "1");
-    size_t budget = AC_GUARD_GROUP_BUDGET;
-    if (use_group) {
-        const char *cap = getenv("CLAMAV_LITERAL_GUARD_GROUP_CAP_BYTES");
-        if (cap && *cap) {
-            char *end;
-            unsigned long parsed = strtoul(cap, &end, 10);
-            if (!*end)
-                budget = MIN(parsed, budget);
-        }
-    }
-    const size_t initial_budget = budget;
-    struct ac_guard_group_build group_build = {.budget = budget};
-    if (use_group && cli_matcher_extra_ensure(root)) {
-        size_t min_group_bytes = ac_guard_group_size(AC_GUARD_GROUP_MIN, 2 * AC_GUARD_GROUP_MIN);
-        group_build.capacity = MIN(root->ac_lists / AC_GUARD_GROUP_MIN, budget / min_group_bytes);
-        if (group_build.capacity)
-            group_build.runs = cli_max_calloc(group_build.capacity, sizeof(group_build.runs[0]));
-    }
-    root->literal_group_trace = use_group && guard_trace && !strcmp(guard_trace, "1");
+    struct ac_guard_group_build group_build = ac_group_setup(root, root->ac_lists);
+    size_t budget = group_build.budget;
     link_lists(root, group_build.runs ? &group_build : NULL);
     if (group_build.runs) {
         ac_install_guard_groups(root, &group_build, &budget);
         free(group_build.runs);
     }
     if (root->literal_group_trace)
-        cli_warnmsg("Literal guard group build target=%u table_payload_bytes=%zu\n", root->type, initial_budget - budget);
+        cli_warnmsg("Literal guard group build target=%u table_payload_bytes=%zu\n", root->type, group_build.budget - budget);
 
     return ac_maketrans(root);
 }
@@ -1039,17 +1066,32 @@ cl_error_t cli_ac_init(struct cli_matcher *root, uint8_t mindepth, uint8_t maxde
     assert(root->mempool && "mempool must be initialized");
 #endif
 
-    root->ac_root = (struct cli_ac_node *)MPOOL_CALLOC(root->mempool, 1, sizeof(struct cli_ac_node));
-    if (!root->ac_root) {
-        cli_errmsg("cli_ac_init: Can't allocate memory for ac_root\n");
-        return CL_EMEM;
-    }
+#ifdef ENABLE_PE_DAACHORSE
+    const char *enable = root->type == TARGET_PE ? getenv("CLAMAV_PE_DAACHORSE") : NULL;
+    if (enable && !strcmp(enable, "1") && mindepth == 2 && maxdepth == 3 && !root->ac_only && dconf_prefiltering) {
+        struct cli_matcher_extra *extra = cli_matcher_extra_ensure(root);
+        if (!extra)
+            return CL_EMEM;
+        extra->pe_daachorse = cli_max_calloc(1, sizeof(*extra->pe_daachorse));
+        if (!extra->pe_daachorse)
+            return CL_EMEM;
+        const char *trace = getenv("CLAMAV_PE_DAACHORSE_TRACE");
+        extra->pe_daachorse->trace = trace && !strcmp(trace, "1");
+    } else
+#endif
+    {
+        root->ac_root = (struct cli_ac_node *)MPOOL_CALLOC(root->mempool, 1, sizeof(struct cli_ac_node));
+        if (!root->ac_root) {
+            cli_errmsg("cli_ac_init: Can't allocate memory for ac_root\n");
+            return CL_EMEM;
+        }
 
-    root->ac_root->trans = (struct cli_ac_node **)MPOOL_CALLOC(root->mempool, 256, sizeof(struct cli_ac_node *));
-    if (!root->ac_root->trans) {
-        cli_errmsg("cli_ac_init: Can't allocate memory for ac_root->trans\n");
-        MPOOL_FREE(root->mempool, root->ac_root);
-        return CL_EMEM;
+        root->ac_root->trans = (struct cli_ac_node **)MPOOL_CALLOC(root->mempool, 256, sizeof(struct cli_ac_node *));
+        if (!root->ac_root->trans) {
+            cli_errmsg("cli_ac_init: Can't allocate memory for ac_root->trans\n");
+            MPOOL_FREE(root->mempool, root->ac_root);
+            return CL_EMEM;
+        }
     }
 
     root->ac_mindepth = mindepth;
@@ -1058,9 +1100,12 @@ cl_error_t cli_ac_init(struct cli_matcher *root, uint8_t mindepth, uint8_t maxde
     if (cli_mtargets[root->type].enable_prefiltering && dconf_prefiltering) {
         root->filter = MPOOL_MALLOC(root->mempool, sizeof(*root->filter));
         if (!root->filter) {
-            cli_errmsg("cli_ac_init: Can't allocate memory for ac_root->filter\n");
-            MPOOL_FREE(root->mempool, root->ac_root->trans);
-            MPOOL_FREE(root->mempool, root->ac_root);
+            cli_errmsg("cli_ac_init: Can't allocate memory for the filter\n");
+            if (root->ac_root) {
+                MPOOL_FREE(root->mempool, root->ac_root->trans);
+                MPOOL_FREE(root->mempool, root->ac_root);
+                root->ac_root = NULL;
+            }
             return CL_EMEM;
         }
         filter_init(root->filter);
@@ -1164,6 +1209,12 @@ void cli_ac_free(struct cli_matcher *root)
         root->extra->literal_guard_groups = group->next;
         free(group);
     }
+#ifdef ENABLE_PE_DAACHORSE
+    if (root->extra && root->extra->pe_daachorse) {
+        pe_daachorse_free(root->extra->pe_daachorse);
+        root->extra->pe_daachorse = NULL;
+    }
+#endif
     free_trans_nodes(root);
 }
 
@@ -2296,6 +2347,9 @@ static cl_error_t ac_scanbuff(
     struct cli_matched_type **ftoffset,
     unsigned int mode,
     struct ac_literal_guard_stats *guard_stats,
+#ifdef ENABLE_PE_DAACHORSE
+    const struct pe_daachorse_hits *pe_hits,
+#endif
     cli_ctx *ctx)
 {
     struct cli_ac_node *current;
@@ -2310,7 +2364,11 @@ static cl_error_t ac_scanbuff(
     cl_error_t rc;
     cl_error_t ret;
 
-    if (!root->ac_root)
+    if (!root->ac_root
+#ifdef ENABLE_PE_DAACHORSE
+        && !pe_hits
+#endif
+    )
         return CL_CLEAN;
 
     if (!mdata && (root->ac_partsigs || root->ac_lsigs || root->ac_reloff_num)) {
@@ -2320,12 +2378,38 @@ static cl_error_t ac_scanbuff(
 
     current = root->ac_root;
 
+#ifdef ENABLE_PE_DAACHORSE
+    uint32_t next_hit = 0;
+#endif
     for (i = 0; i < length; i++) {
-        current = current->trans[buffer[i]];
+        struct cli_ac_list *faillist;
+#ifdef ENABLE_PE_DAACHORSE
+        if (pe_hits) {
+            if (next_hit == pe_hits->count)
+                break;
+            const struct pe_daachorse_hit *hit = &pe_hits->entries[next_hit++];
+            const struct pe_daachorse_bucket *bucket = &root->extra->pe_daachorse->buckets[hit->atom];
+            i = hit->end - 1;
+            faillist = bucket->suffix;
+            pattN = bucket->list;
+        } else
+#endif
+        {
+            /* Find the next native candidate without a backend check at
+             * each byte. The verifier below is shared by both routes. */
+            while (i < length) {
+                current = current->trans[buffer[i]];
+                if (UNLIKELY(IS_FINAL(current)))
+                    break;
+                i++;
+            }
+            if (i == length)
+                break;
+            faillist = current->fail->list;
+            pattN = current->list;
+        }
 
-        if (UNLIKELY(IS_FINAL(current))) {
-            struct cli_ac_list *faillist = current->fail->list;
-            pattN                        = current->list;
+        if (pattN) {
             while (pattN) {
                 patt = pattN->me;
                 if (UNLIKELY(!patt)) {
@@ -2733,8 +2817,28 @@ cl_error_t cli_ac_scanbuff(
 {
     struct ac_literal_guard_stats stats = {0};
     struct ac_literal_guard_stats *guard_stats = root->literal_group_trace ? &stats : NULL;
+#ifdef ENABLE_PE_DAACHORSE
+    const struct cli_pe_daachorse *pe = root->extra ? root->extra->pe_daachorse : NULL;
+    struct pe_daachorse_hits hits = {.length = length};
+    if (pe && pe->automaton && length) {
+        int status = clamav_pe_daachorse_scan(pe->automaton, buffer, length, pe_daachorse_record, &hits);
+        if (status) {
+            free(hits.entries);
+            return status > 0 ? CL_EMEM : CL_EFORMAT;
+        }
+        if (pe->trace)
+            cli_warnmsg("PE Daachorse scan target=%u bytes=%u hits=%u\n", root->type, length, hits.count);
+    }
+#endif
     cl_error_t ret = ac_scanbuff(buffer, length, virname, customdata, res, root, mdata, offset,
-                                ftype, ftoffset, mode, guard_stats, ctx);
+                                ftype, ftoffset, mode, guard_stats,
+#ifdef ENABLE_PE_DAACHORSE
+                                pe ? &hits : NULL,
+#endif
+                                ctx);
+#ifdef ENABLE_PE_DAACHORSE
+    free(hits.entries);
+#endif
     if (stats.group_visits)
         cli_warnmsg("Literal guard target=%u bytes=%u group_visits=%" PRIu64
                     " group_hits=%" PRIu64 " group_skipped=%" PRIu64 " group_bounds=%" PRIu64 "\n",

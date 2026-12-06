@@ -72,7 +72,7 @@ void cli_matcher_extra_release(struct cli_matcher *root)
 {
     if (!root->extra || root->trans_array || root->extra->literal_guard_groups ||
         root->extra->argon_pcre_atoms || root->extra->argon_pcre_vectorscan ||
-        root->extra->argon_pcre_slots)
+        root->extra->argon_pcre_slots || root->extra->bm_exact_seeds)
         return;
     free(root->extra);
     root->extra = NULL;
@@ -1238,7 +1238,8 @@ cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, str
         if (target_ac_root->bm_offmode) {
             if (ctx->fmap->len >= CLI_DEFAULT_BM_OFFMODE_FSIZE) {
                 /* Recalculate the relative offsets in boyer-moore signatures (e.g. those that are based on pe/elf/macho section start/end). */
-                ret = cli_bm_initoff(target_ac_root, &bm_offsets_table, &info);
+                ret = cli_bm_initoff(target_ac_root, &bm_offsets_table, &info,
+                                     (ctx->engine->engine_options & ENGINE_OPTIONS_OPTIMIZE_BM) != 0);
                 if (CL_SUCCESS != ret) {
                     goto done;
                 }

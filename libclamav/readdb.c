@@ -6126,11 +6126,13 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
 
     for (i = 0; i < CLI_MTARGETS; i++) {
         if ((root = engine->root[i])) {
-            if ((ret = cli_ac_buildtrie(root)))
+            if ((ret = cli_ac_buildtrie_with_options(root, engine->engine_options)))
                 return ret;
+            cli_bm_prepare_exact_seeds(root, (engine->engine_options & ENGINE_OPTIONS_OPTIMIZE_BM) != 0);
             TASK_COMPLETE();
 
-            if ((ret = cli_pcre_build(root, engine->pcre_match_limit, engine->pcre_recmatch_limit, engine->dconf)))
+            if ((ret = cli_pcre_build_with_options(root, engine->pcre_match_limit, engine->pcre_recmatch_limit,
+                                                   engine->dconf, engine->engine_options)))
                 return ret;
             TASK_COMPLETE();
 
@@ -6154,12 +6156,12 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
         hm_flush(engine->hm_fp);
     TASK_COMPLETE();
 
-    if ((ret = cli_build_regex_list(engine->phish_allow_list_matcher))) {
+    if ((ret = cli_build_regex_list_with_options(engine->phish_allow_list_matcher, engine->engine_options))) {
         return ret;
     }
     TASK_COMPLETE();
 
-    if ((ret = cli_build_regex_list(engine->phish_protected_domain_matcher))) {
+    if ((ret = cli_build_regex_list_with_options(engine->phish_protected_domain_matcher, engine->engine_options))) {
         return ret;
     }
     TASK_COMPLETE();

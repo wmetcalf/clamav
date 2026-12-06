@@ -68,17 +68,15 @@ Use /opt/clamav-argon/bin/clamscan -d PATH_TO_RULES FILE for a direct scan.
 The bundled programs coexist with Ubuntu's clamav packages. The package
 installs no services and contains no signature database.
 
-To opt in to the benchmarked scan profile, set:
-  export CLAMAV_LITERAL_GUARD=1
-  export CLAMAV_LITERAL_GUARD_GROUP=1
-  export CLAMAV_ARGON_REGEX=re2
-  export CLAMAV_ARGON_PCRE_VECTORSCAN_SLICES=1
-  export CLAMAV_ARGON_VECTORSCAN_REUSE_SCRATCH=1
-  export CLAMAV_ARGON_PCRE_CONTAINER_GATE=1
-  export CLAMAV_ARGON_PCRE_JIT_GATE=1
-  export CLAMAV_ARGON_PCRE_JIT_SMALL_INPUT_PROBE=1
-  export CLAMAV_ARGON_PCRE_VECTORSCAN_WIDTH_GUARD=1
-For the benchmark cache setting, pass --disable-cache to clamscan.
+For a direct scan with both optional matchers, use:
+  /opt/clamav-argon/bin/clamscan --argon-matcher --optimize-boyer-moore -d PATH_TO_RULES FILE
+
+To enable the same options in clamd, set these directives in clamd.conf:
+  ArgonMatcher yes
+  OptimizeBoyerMoore yes
+
+Both matcher options default to off. To reproduce the benchmark cache setting,
+pass --disable-cache to clamscan or set DisableCache yes in clamd.conf.
 README
 arch=$(dpkg --print-architecture)
 # A minimal control file supplies package context to dpkg-shlibdeps.

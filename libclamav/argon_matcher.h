@@ -18,7 +18,6 @@ struct hs_scratch *cli_argon_vectorscan_scratch(const struct hs_database *databa
 bool cli_argon_miss(const ArgonMatrixLiteralSet *set, const unsigned char *bytes,
                     size_t len, const char *lane, bool trace);
 ArgonMatrixByteRegex *cli_argon_compile_regex(const char *pattern, uint32_t options, uint32_t newline,
-                                             uint32_t match_limit,
-                                             uint32_t depth_limit);
+                                             uint32_t match_limit, uint32_t depth_limit, const char *backend);
 
 #endif

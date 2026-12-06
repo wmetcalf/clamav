@@ -821,6 +821,29 @@ cl_error_t cl_engine_set_num(struct cl_engine *engine, enum cl_engine_field fiel
                 engine->engine_options &= ~(ENGINE_OPTIONS_FIPS_LIMITS);
             }
             break;
+        case CL_ENGINE_ARGON_MATCHER:
+            if (engine->dboptions & CL_DB_COMPILED)
+                return CL_ESTATE;
+#if !defined(HAVE_ARGON_MATCHER) || !defined(HAVE_ARGON_VECTORSCAN)
+            if (num) {
+                cli_errmsg("ArgonMatcher requires a build with Argon and Vectorscan support\n");
+                return CL_EARG;
+            }
+#endif
+            engine->engine_options |= ENGINE_OPTIONS_ARGON_CONFIGURED;
+            if (num)
+                engine->engine_options |= ENGINE_OPTIONS_ARGON_MATCHER;
+            else
+                engine->engine_options &= ~ENGINE_OPTIONS_ARGON_MATCHER;
+            break;
+        case CL_ENGINE_OPTIMIZE_BOYER_MOORE:
+            if (engine->dboptions & CL_DB_COMPILED)
+                return CL_ESTATE;
+            if (num)
+                engine->engine_options |= ENGINE_OPTIONS_OPTIMIZE_BM;
+            else
+                engine->engine_options &= ~ENGINE_OPTIONS_OPTIMIZE_BM;
+            break;
         default:
             cli_errmsg("cl_engine_set_num: Incorrect field number\n");
             return CL_EARG;
@@ -906,6 +929,10 @@ long long cl_engine_get_num(const struct cl_engine *engine, enum cl_engine_field
             return engine->pcre_recmatch_limit;
         case CL_ENGINE_PCRE_MAX_FILESIZE:
             return engine->pcre_max_filesize;
+        case CL_ENGINE_ARGON_MATCHER:
+            return (engine->engine_options & ENGINE_OPTIONS_ARGON_MATCHER) != 0;
+        case CL_ENGINE_OPTIMIZE_BOYER_MOORE:
+            return (engine->engine_options & ENGINE_OPTIONS_OPTIMIZE_BM) != 0;
         default:
             cli_errmsg("cl_engine_get: Incorrect field number\n");
             if (err)
@@ -1047,6 +1074,13 @@ struct cl_settings *cl_engine_settings_copy(const struct cl_engine *engine)
 
 cl_error_t cl_engine_settings_apply(struct cl_engine *engine, const struct cl_settings *settings)
 {
+    if (!engine || !settings)
+        return CL_ENULLARG;
+    if ((engine->dboptions & CL_DB_COMPILED) &&
+        ((engine->engine_options ^ settings->engine_options) &
+         (ENGINE_OPTIONS_ARGON_MATCHER | ENGINE_OPTIONS_ARGON_CONFIGURED | ENGINE_OPTIONS_OPTIMIZE_BM)))
+        return CL_ESTATE;
+
     engine->ac_only             = settings->ac_only;
     engine->ac_mindepth         = settings->ac_mindepth;
     engine->ac_maxdepth         = settings->ac_maxdepth;

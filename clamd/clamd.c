@@ -98,6 +98,8 @@ static void help(void)
     printf("\n");
     printf("    --help                   -h             Show this help\n");
     printf("    --version                -V             Show version number\n");
+    printf("    --argon-matcher[=yes/no]                 Enable Argon and Vectorscan acceleration\n");
+    printf("    --optimize-boyer-moore[=yes/no]           Enable the optional Boyer-Moore optimizations\n");
 #ifdef _WIN32
     printf("    --install-service                       Install Windows Service\n");
     printf("    --uninstall-service                     Uninstall Windows Service\n");
@@ -479,6 +481,13 @@ int main(int argc, char **argv)
 
         if (!(engine = cl_engine_new())) {
             logg(LOGG_ERROR, "Can't initialize antivirus engine\n");
+            ret = 1;
+            break;
+        }
+
+        if ((ret = cl_engine_set_num(engine, CL_ENGINE_ARGON_MATCHER, optget(opts, "ArgonMatcher")->enabled)) ||
+            (ret = cl_engine_set_num(engine, CL_ENGINE_OPTIMIZE_BOYER_MOORE, optget(opts, "OptimizeBoyerMoore")->enabled))) {
+            logg(LOGG_ERROR, "Can't configure matcher options: %s\n", cl_strerror(ret));
             ret = 1;
             break;
         }

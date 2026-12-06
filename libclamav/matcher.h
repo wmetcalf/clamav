@@ -139,6 +139,8 @@ typedef void *fuzzyhashmap_t;
 struct cli_matcher_extra {
     size_t trans_capacity;
     struct cli_ac_guard_group *literal_guard_groups;
+    uint8_t *bm_exact_seeds;
+    uint32_t bm_exact_seed_patterns;
     struct ArgonMatrixPcreAtomGate *argon_pcre_atoms;
     struct cli_argon_pcre_vectorscan *argon_pcre_vectorscan;
     struct cli_argon_pcre_slot *argon_pcre_slots;

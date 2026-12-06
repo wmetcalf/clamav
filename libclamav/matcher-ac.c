@@ -985,7 +985,7 @@ static int ac_maketrans(struct cli_matcher *root)
     return CL_SUCCESS;
 }
 
-cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
+cl_error_t cli_ac_buildtrie_with_options(struct cli_matcher *root, uint64_t engine_options)
 {
     if (!root)
         return CL_EMALFDB;
@@ -998,13 +998,14 @@ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
     if (root->filter)
         cli_dbgmsg("Using filter for trie %d\n", root->type);
 
-    const char *guard = getenv("CLAMAV_LITERAL_GUARD");
     const char *guard_trace = getenv("CLAMAV_LITERAL_GUARD_TRACE");
-    const char *guard_group = getenv("CLAMAV_LITERAL_GUARD_GROUP");
-    bool use_guard = guard && !strcmp(guard, "1");
-    bool use_group = use_guard && guard_group && !strcmp(guard_group, "1");
+    const bool legacy = !(engine_options & ENGINE_OPTIONS_ARGON_CONFIGURED);
+    const char *guard = legacy ? getenv("CLAMAV_LITERAL_GUARD") : NULL;
+    const char *group = legacy ? getenv("CLAMAV_LITERAL_GUARD_GROUP") : NULL;
+    bool use_group = (engine_options & ENGINE_OPTIONS_ARGON_MATCHER) ||
+                     (guard && !strcmp(guard, "1") && group && !strcmp(group, "1"));
     size_t budget = AC_GUARD_GROUP_BUDGET;
-    if (use_group) {
+    if (use_group && legacy) {
         const char *cap = getenv("CLAMAV_LITERAL_GUARD_GROUP_CAP_BYTES");
         if (cap && *cap) {
             char *end;
@@ -1031,6 +1032,11 @@ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
         cli_warnmsg("Literal guard group build target=%u table_payload_bytes=%zu\n", root->type, initial_budget - budget);
 
     return ac_maketrans(root);
+}
+
+cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
+{
+    return cli_ac_buildtrie_with_options(root, 0);
 }
 
 cl_error_t cli_ac_init(struct cli_matcher *root, uint8_t mindepth, uint8_t maxdepth, uint8_t dconf_prefiltering)

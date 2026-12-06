@@ -127,10 +127,10 @@ static bool portable_regex(const char *pattern, bool known_dot_newline)
 }
 
 ArgonMatrixByteRegex *cli_argon_compile_regex(const char *pattern, uint32_t options,
-                                             uint32_t newline, uint32_t match_limit, uint32_t depth_limit)
+                                             uint32_t newline, uint32_t match_limit, uint32_t depth_limit,
+                                             const char *backend)
 {
-    const char *setting = getenv("CLAMAV_ARGON_REGEX");
-    if (!setting || (options & ~(PCRE2_CASELESS | PCRE2_DOTALL)) ||
+    if (!backend || (options & ~(PCRE2_CASELESS | PCRE2_DOTALL)) ||
         !portable_regex(pattern, (options & PCRE2_DOTALL) || newline == PCRE2_NEWLINE_LF))
         return NULL;
 
@@ -143,7 +143,7 @@ ArgonMatrixByteRegex *cli_argon_compile_regex(const char *pattern, uint32_t opti
     static const char *const engines[] = {"linear", "re2", "pcre2-jit", "pcre2-interpreter", "fancy"};
     size_t i;
     for (i = 0; i < sizeof(engines) / sizeof(engines[0]); ++i) {
-        if (strcmp(setting, engines[i]) == 0)
+        if (strcmp(backend, engines[i]) == 0)
             return argon_matrix_byte_regex_compile(flagged, (int)i, match_limit, depth_limit);
     }
     return NULL;

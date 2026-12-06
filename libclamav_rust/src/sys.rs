@@ -1166,6 +1166,8 @@ pub struct cli_matcher {
 pub struct cli_matcher_extra {
     pub trans_capacity: usize,
     pub literal_guard_groups: *mut cli_ac_guard_group,
+    pub bm_exact_seeds: *mut u8,
+    pub bm_exact_seed_patterns: u32,
     pub argon_pcre_atoms: *mut ArgonMatrixPcreAtomGate,
     pub argon_pcre_vectorscan: *mut cli_argon_pcre_vectorscan,
     pub argon_pcre_slots: *mut cli_argon_pcre_slot,

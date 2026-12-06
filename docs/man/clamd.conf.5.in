@@ -640,6 +640,16 @@ This option allows you to set the number of entries the cache can store. The val
 .br
 Default: 65536
 .TP
+\fBArgonMatcher BOOL\fR
+Enable the Argon and Vectorscan profile for eligible signature matches. The engine build must support both libraries. Native verification remains active.
+.br
+Default: no
+.TP
+\fBOptimizeBoyerMoore BOOL\fR
+Enable the exact Boyer-Moore seed filter and PE offset table radix sort.
+.br
+Default: no
+.TP
 \fBForceToDisk\fR
 This option causes memory or nested map scans to dump the content to disk.
 .br

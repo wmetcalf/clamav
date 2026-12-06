@@ -338,7 +338,7 @@ static int hashsig(const struct optstruct *opts, unsigned int class, cli_hash_ty
     return 0;
 }
 
-static int fuzzy_img_file(char *filename)
+static int fuzzy_img_file(char *filename, uint8_t rosetta_algorithm)
 {
     int status = -1;
 
@@ -350,7 +350,7 @@ static int fuzzy_img_file(char *filename)
     STATBUF st;
     ssize_t bytes_read;
 
-    if ((target_fd = open(filename, O_RDONLY)) == -1) {
+    if ((target_fd = open(filename, O_RDONLY | O_BINARY)) == -1) {
         char err[128];
         mprintf(LOGG_ERROR, "%s: Can't open file: %s\n", basename(filename), cli_strerror(errno, err, sizeof(err)));
         goto done;
@@ -378,7 +378,21 @@ static int fuzzy_img_file(char *filename)
         goto done;
     }
 
-    if (!fuzzy_hash_calculate_image(mem, (size_t)st.st_size, hash.hash, 8, &fuzzy_hash_calc_error)) {
+    unsigned int index = 0;
+    bool calculated;
+    if (rosetta_algorithm) {
+        image_fuzzy_hash_t hashes[CLI_ROSETTA_HASH_COUNT];
+        calculated = fuzzy_hash_calculate_rosetta_images(mem, (size_t)st.st_size, rosetta_algorithm, hashes, &fuzzy_hash_calc_error);
+        if (calculated) {
+            while (!(rosetta_algorithm & (1u << index))) {
+                index++;
+            }
+            hash = hashes[index];
+        }
+    } else {
+        calculated = fuzzy_hash_calculate_image(mem, (size_t)st.st_size, hash.hash, sizeof(hash.hash), &fuzzy_hash_calc_error);
+    }
+    if (!calculated) {
         mprintf(LOGG_ERROR, "%s: Failed to calculate image fuzzy hash: %s\n",
                 basename(filename),
                 ffierror_fmt(fuzzy_hash_calc_error));
@@ -389,6 +403,9 @@ static int fuzzy_img_file(char *filename)
     snprintf(hashstr, 17, "%02x%02x%02x%02x%02x%02x%02x%02x",
              hash.hash[0], hash.hash[1], hash.hash[2], hash.hash[3],
              hash.hash[4], hash.hash[5], hash.hash[6], hash.hash[7]);
+    if (index == 2) {
+        hashstr[14] = '\0';
+    }
     mprintf(LOGG_INFO, "%s: %s\n", basename(filename), hashstr);
 
     status = 0;
@@ -410,12 +427,21 @@ done:
     return status;
 }
 
-static int fuzzy_img(const struct optstruct *opts)
+static int fuzzy_img(const struct optstruct *opts, bool rosetta)
 {
     int status = 0;
     int ret;
 
     size_t i;
+    uint8_t algorithm = 0;
+
+    if (rosetta) {
+        algorithm = fuzzy_hash_rosetta_algorithm(optget(opts, "rosetta-algorithm")->strarg);
+        if (!algorithm) {
+            mprintf(LOGG_ERROR, "Choose phash, dhash, ahash, or chash for --rosetta-algorithm.\n");
+            return -1;
+        }
+    }
 
     if (!opts->filename) {
         mprintf(LOGG_ERROR, "You must provide one or more files to generate a hash.");
@@ -424,7 +450,7 @@ static int fuzzy_img(const struct optstruct *opts)
     }
 
     for (i = 0; opts->filename[i]; i++) {
-        ret = fuzzy_img_file(opts->filename[i]);
+        ret = fuzzy_img_file(opts->filename[i], algorithm);
         if (ret != 0) {
             // report failure if any of the files fail
             status = -1;
@@ -3594,7 +3620,12 @@ static int decodesig(char *sig, int fd)
             }
 
             subhex = (subtokens_count % 2) ? subtokens[0] : subtokens[1];
-            if (fd == -1) {
+            if (cli_is_rosetta_image_subsig(subhex)) {
+                mprintf(LOGG_INFO, " +-> ROSETTA IMAGE HASH: %s\n", subhex);
+                if (fd != -1) {
+                    mprintf(LOGG_INFO, " +-> Verify whole-image signatures with clamscan -d rules.ldb imagefile.\n");
+                }
+            } else if (fd == -1) {
                 mprintf(LOGG_INFO, " +-> DECODED SUBSIGNATURE:\n");
                 decodehex(subhex);
             } else {
@@ -4070,7 +4101,9 @@ static void help(void)
     mprintf(LOGG_INFO, "                                           or SHA2-256 sigs for FILES\n");
     mprintf(LOGG_INFO, "    --mdb [FILES]                          Generate .mdb (section hash) sigs\n");
     mprintf(LOGG_INFO, "    --imp [FILES]                          Generate .imp (import table hash) sigs\n");
-    mprintf(LOGG_INFO, "    --fuzzy-img FILE(S)                    Generate image fuzzy hash for each file\n");
+    mprintf(LOGG_INFO, "    --fuzzy-img FILE(S)                    Generate legacy image fuzzy hash for each file\n");
+    mprintf(LOGG_INFO, "    --rosetta-img FILE(S)                  Generate Rosetta Squint v1 image hashes\n");
+    mprintf(LOGG_INFO, "    --rosetta-algorithm=NAME               Choose phash (default), dhash, ahash, or chash\n");
     mprintf(LOGG_INFO, "\n");
     mprintf(LOGG_INFO, "  Commands to normalize files, so you can write more generic signatures:\n");
     mprintf(LOGG_INFO, "\n");
@@ -4270,7 +4303,9 @@ int main(int argc, char **argv)
     else if (optget(opts, "imp")->enabled)
         ret = hashsig(opts, 2, CLI_HASH_MD5);
     else if (optget(opts, "fuzzy-img")->enabled)
-        ret = fuzzy_img(opts);
+        ret = fuzzy_img(opts, false);
+    else if (optget(opts, "rosetta-img")->enabled)
+        ret = fuzzy_img(opts, true);
     else if (optget(opts, "html-normalise")->enabled)
         ret = htmlnorm(opts);
     else if (optget(opts, "ascii-normalise")->enabled)

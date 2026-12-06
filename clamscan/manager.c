@@ -1910,6 +1910,9 @@ int scanmanager(const struct optstruct *opts)
     if (optget(opts, "scan-image-fuzzy-hash")->enabled)
         options.parse |= CL_SCAN_PARSE_IMAGE_FUZZY_HASH;
 
+    if (optget(opts, "scan-rosetta-image-fuzzy-hash")->enabled)
+        options.parse |= CL_SCAN_PARSE_ROSETTA_IMAGE_FUZZY_HASH;
+
     /* TODO: Remove deprecated option in a future feature release */
     if ((optget(opts, "algorithmic-detection")->enabled) && /* && used due to default-yes for both options */
         (optget(opts, "heuristic-alerts")->enabled)) {

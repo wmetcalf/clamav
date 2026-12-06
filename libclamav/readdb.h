@@ -27,6 +27,8 @@
 #include "clamav-config.h"
 #endif
 
+#include <string.h>
+
 #include "clamav.h"
 #include "str.h"
 #include "cvd.h"
@@ -176,6 +178,16 @@ cl_error_t cli_sigopts_handler(struct cli_matcher *root, const char *virname, co
 cl_error_t cli_add_content_match_pattern(struct cli_matcher *root, const char *virname, const char *hexsig,
                                          uint8_t sigopts, uint16_t rtype, uint16_t type,
                                          const char *offset, const uint32_t *lsigid, unsigned int options);
+
+/* Whether the subsignature begins with a Rosetta image hash keyword. */
+static inline bool cli_is_rosetta_image_subsig(const char *subsig)
+{
+    return 0 == strncmp(subsig, "fuzzy_img_rosetta_v1#", strlen("fuzzy_img_rosetta_v1#")) ||
+           0 == strncmp(subsig, "r_phash#", strlen("r_phash#")) ||
+           0 == strncmp(subsig, "r_dhash#", strlen("r_dhash#")) ||
+           0 == strncmp(subsig, "r_ahash#", strlen("r_ahash#")) ||
+           0 == strncmp(subsig, "r_chash#", strlen("r_chash#"));
+}
 
 /**
  * @brief Parse a subsignature from a logical signature.

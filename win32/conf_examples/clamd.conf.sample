@@ -487,6 +487,11 @@ TCPAddr localhost
 # Default: yes
 #ScanImageFuzzyHash no
 
+# Match Rosetta Squint image signatures when the build and database support them.
+# Requires ScanImage. Independent of ScanImageFuzzyHash.
+# Default: yes
+#ScanRosettaImageFuzzyHash no
+
 
 ##
 ## Mail files

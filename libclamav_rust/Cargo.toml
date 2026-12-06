@@ -32,9 +32,20 @@ openssl = "0.10.70"
 glob = "0.3.1"
 indexmap = "2.10.0"
 ruzstd = "0.8.3"
+rosetta-squint = { version = "=1.1.2", optional = true }
+rosetta-squint-decode = { version = "=1.1.2", optional = true }
+rosetta-squint-hash = { version = "=1.0.1", optional = true }
+# Bundle WebP so the C linker can use the Rust static library and builds share a decoder.
+libwebp-sys2 = { version = "=0.2.0", features = ["static"], optional = true }
 
 [features]
 not_ready = []
+rosetta-image-hash = [
+    "dep:rosetta-squint",
+    "dep:rosetta-squint-decode",
+    "dep:rosetta-squint-hash",
+    "dep:libwebp-sys2",
+]
 
 [lib]
 crate-type = ["staticlib"]

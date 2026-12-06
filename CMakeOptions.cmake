@@ -66,6 +66,9 @@ option(ENABLE_FRESHCLAM_NO_CACHE
 option(ENABLE_STRN_INTERNAL
     "Enables explicit use of internal strn functions to support cross-compilation against older libs.")
 
+option(ENABLE_ROSETTA_IMAGE_HASH
+    "Build support for Rosetta Squint image hash signatures.")
+
 option(ENABLE_FUZZ
     "Build fuzz targets. Will enable ENABLE_STATIC_LIB for you.")
 

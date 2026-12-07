@@ -508,6 +508,28 @@ The following is a complete list of CMake options unique to configuring ClamAV:
 
   _Default: `ON`_
 
+- `ENABLE_ARGON_MATCHER`: Build Argon Matrix support into shared libclamav.
+  Use `ON` to require support or `OFF` to omit the dependency. An enabled
+  build requires `ENABLE_SHARED_LIB=ON`, `ARGON_MATCH_INCLUDE` pointing to
+  the directory containing `argon_match.h`, and `ARGON_MATCH_LIBRARY`
+  pointing to the built Argon Matrix C library.
+
+  _Default: `AUTO` (enables support when `ARGON_MATCH_LIBRARY` is supplied)_
+
+- `ENABLE_ARGON_VECTORSCAN`: Link Vectorscan for eligible regex groups.
+  `ON` requires the Argon matcher, `ARGON_VECTORSCAN_INCLUDE` pointing to
+  the include directory containing `hs/hs.h`, and `ARGON_VECTORSCAN_LIBRARY`
+  pointing to the Vectorscan library. Use `OFF` for an Argon build without
+  Vectorscan.
+
+  _Default: `AUTO` (enables support when the Argon matcher is enabled and
+  `ARGON_VECTORSCAN_LIBRARY` is supplied)_
+
+  Argon acceleration defaults to off at runtime. On an enabled build, use
+  `clamscan --argon-matcher` or set `ArgonMatcher yes` in `clamd.conf`.
+  The [Ubuntu package builder](packaging/ubuntu/README.md) enables both
+  CMake switches.
+
 - `ENABLE_SYSTEMD`: Install SystemD service files if SystemD is found.
 
   _Default: `ON`_

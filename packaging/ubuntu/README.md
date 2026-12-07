@@ -1,10 +1,13 @@
 # Ubuntu packages
 
-The builder targets Ubuntu 22.04, 24.04 and 26.04 LTS. It installs ClamAV and the runtime libraries under `/opt/clamav-argon`, alongside any distribution ClamAV package. It includes `clamscan`, `clamd`, `clamdscan` and `freshclam`. The package supplies example configuration files and does not enable services. Provide your own authorized Argon Matrix source checkout with the `capi` and `re2` features and a compatible Rust toolchain.
+The builder targets Ubuntu 22.04, 24.04 and 26.04 LTS. It installs ClamAV and the runtime libraries under `/opt/clamav-argon`, alongside any distribution ClamAV package. It includes `clamscan`, `clamd`, `clamdscan` and `freshclam`. The package supplies example configuration files and does not enable services. The builder uses the public Argon Matrix C ABI with the `capi` and `re2` features.
 
-From this repository, provide absolute paths for `ARGON_SOURCE` and `RUST_TOOLCHAIN` (the directory containing `bin/rustc` and `bin/cargo`). Choose a release:
+From this repository, check out the pinned Argon Matrix revision and set `RUST_TOOLCHAIN` to the absolute path of a compatible Rust toolchain (the directory containing `bin/rustc` and `bin/cargo`). Choose a release:
 
 ```bash
+ARGON_SOURCE="$(dirname "$PWD")/argon-matrix"
+git clone https://github.com/wmetcalf/argon-matrix.git "$ARGON_SOURCE"
+git -C "$ARGON_SOURCE" checkout --detach 645b09c45d808d0142b9a68805fd36b5748658e6
 release=24.04
 revision=$(git rev-parse --short=12 HEAD)
 mkdir -p "$PWD/packaging/ubuntu/build-deb/$release" "$PWD/packaging/ubuntu/debs"

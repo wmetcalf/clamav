@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build inside the target Ubuntu release. Supply an authorized Argon checkout.
+# Build inside the target Ubuntu release. Supply the Argon Matrix checkout.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export PATH="/rust/bin:$PATH" RUSTC=/rust/bin/rustc CARGO_HOME=/cargo CARGO_BUILD_JOBS=4
@@ -57,8 +57,12 @@ fi
 POSTINST
 chmod 0755 "$stage/DEBIAN/postinst"
 install -m 0644 /src/COPYING.txt "$stage/usr/share/doc/clamav-argon/copyright"
-for notice in LICENSE-0BSD LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md; do
-    install -m 0644 "/argon/$notice" "$stage/usr/share/doc/clamav-argon/argon-${notice}"
+for notice in LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md; do
+    install -m 0644 "/argon/$notice" "$stage/usr/share/doc/clamav-argon/argon-$notice"
+done
+for notice in licenses/PCRE2-LICENCE.md licenses/SLJIT-LICENSE licenses/Rosetta-Squint-LICENSE \
+              vendor/pcre2-sys/LICENSE-MIT vendor/pcre2-sys/UNLICENSE; do
+    install -D -m 0644 "/argon/$notice" "$stage/usr/share/doc/clamav-argon/$notice"
 done
 cat > "$stage/usr/share/doc/clamav-argon/README.Debian" <<'README'
 ClamAV with optional Argon acceleration

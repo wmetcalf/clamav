@@ -59,6 +59,7 @@ struct regex_matcher {
 };
 
 cl_error_t cli_build_regex_list(struct regex_matcher* matcher);
+cl_error_t cli_build_regex_list_with_options(struct regex_matcher* matcher, uint64_t engine_options);
 cl_error_t regex_list_add_pattern(struct regex_matcher* matcher, char* pattern);
 cl_error_t regex_list_match(struct regex_matcher* matcher, char* real_url, const char* display_url, const struct pre_fixup_info* pre_fixup, int hostOnly, const char** info, int is_allow_list_lookup);
 cl_error_t init_regex_list(struct regex_matcher* matcher, uint8_t dconf_prefiltering);

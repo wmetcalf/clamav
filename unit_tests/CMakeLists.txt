@@ -543,6 +543,7 @@ if(WIN32)
                         $<TARGET_FILE_DIR:LibXml2::LibXml2>
                         $<TARGET_FILE_DIR:CURL::libcurl>
                         $<TARGET_FILE_DIR:JSONC::jsonc>
+                        ${_argon_dll_dirs}
                     POST_EXCLUDE_REGEXES
                         "[cC]:[\\/][wW][iI][nN][dD][oO][wW][sS]"
                     CONFLICTING_DEPENDENCIES_PREFIX CTEST_CONFLICTING_DEPENDENCIES
@@ -608,6 +609,7 @@ if(WIN32)
                         $<TARGET_FILE_DIR:PCRE2::pcre2>
                         $<TARGET_FILE_DIR:LibXml2::LibXml2>
                         $<TARGET_FILE_DIR:JSONC::jsonc>
+                        ${_argon_dll_dirs}
                     POST_EXCLUDE_REGEXES
                         "[cC]:[\\/][wW][iI][nN][dD][oO][wW][sS]"
                     CONFLICTING_DEPENDENCIES_PREFIX CTEST_CONFLICTING_DEPENDENCIES
@@ -642,7 +644,8 @@ if(WIN32)
             ]])
         endif()
 
-        file(GENERATE OUTPUT GetLibs-$<CONFIG>.ctest CONTENT ${GEN_SCRIPT})
+        string(PREPEND GEN_SCRIPT "set(_argon_dll_dirs [==[${_argon_dll_dirs}]==])\n")
+        file(GENERATE OUTPUT GetLibs-$<CONFIG>.ctest CONTENT "${GEN_SCRIPT}")
         set_directory_properties(PROPERTIES TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/Run-GetLibs.ctest)
     endif()
 endif()

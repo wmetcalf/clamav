@@ -84,6 +84,12 @@ Scan directories recursively. All the subdirectories in the given directory will
 \fB\-z, \-\-allmatch\fR
 After a match, continue scanning within the file for additional matches.
 .TP
+\fB\-\-argon\-matcher[=yes/no]\fR
+Enable the Argon and Vectorscan profile for eligible signature matches. The engine build must support both libraries. Defaults to no.
+.TP
+\fB\-\-optimize\-boyer\-moore[=yes/no]\fR
+Enable the exact Boyer-Moore seed filter and PE offset table radix sort. Defaults to no.
+.TP
 \fB\-\-cross\-fs=[yes(*)/no]\fR
 Scan files and directories on other filesystems.
 .TP

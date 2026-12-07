@@ -36,9 +36,19 @@
 #include "readdb.h"
 #include "regex_pcre.h"
 #include "str.h"
+#ifdef HAVE_ARGON_MATCHER
+#include "argon_matcher.h"
+#include "default.h"
+#endif
+#ifdef HAVE_ARGON_VECTORSCAN
+#include "argon_pcre_vectorscan.h"
+#endif
 
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
+#ifndef PCRE2_INFO_DEPTHLIMIT
+#define PCRE2_INFO_DEPTHLIMIT PCRE2_INFO_RECURSIONLIMIT
+#endif
 
 /* DEBUGGING */
 // #define MATCHER_PCRE_DEBUG
@@ -48,6 +58,16 @@
 #define pm_dbgmsg(...)
 #endif
 #undef MATCHER_PCRE_DEBUG
+
+#ifdef HAVE_ARGON_MATCHER
+struct cli_argon_pcre_slot {
+    struct ArgonMatrixByteRegex *regex;
+    bool jit_gate;
+};
+#define CLI_PCRE_ARGON_SMALL_JIT UINT32_C(0x40000000)
+#define ARGON_SMALL_JIT_MAX_BYTES (64u * 1024)
+#define ARGON_SMALL_JIT_MATCH_LIMIT 2048u
+#endif
 
 /* PERFORMANCE MACROS AND FUNCTIONS */
 #ifndef MAX_TRACKED_PCRE
@@ -366,7 +386,117 @@ cl_error_t cli_pcre_addpatt(struct cli_matcher *root, const char *virname, const
     return CL_SUCCESS;
 }
 
-cl_error_t cli_pcre_build(struct cli_matcher *root, long long unsigned match_limit, long long unsigned recmatch_limit, const struct cli_dconf *dconf)
+#ifdef HAVE_ARGON_MATCHER
+static bool pcre_has_embedded_limits(const pcre2_code *code)
+{
+    uint32_t limit;
+    if (pcre2_pattern_info(code, PCRE2_INFO_MATCHLIMIT, &limit) != PCRE2_ERROR_UNSET ||
+        pcre2_pattern_info(code, PCRE2_INFO_DEPTHLIMIT, &limit) != PCRE2_ERROR_UNSET)
+        return true;
+#ifdef PCRE2_INFO_HEAPLIMIT
+    if (pcre2_pattern_info(code, PCRE2_INFO_HEAPLIMIT, &limit) != PCRE2_ERROR_UNSET)
+        return true;
+#endif
+    return false;
+}
+
+static void build_pcre_atom_gate(struct cli_matcher *root)
+{
+    if (!root->pcre_metas || !cli_argon_enabled("CLAMAV_ARGON_PCRE_ATOMS") ||
+        !cli_matcher_extra_ensure(root) || root->extra->argon_pcre_atoms)
+        return;
+
+    const char **expressions = cli_max_calloc(root->pcre_metas, sizeof(*expressions));
+    if (!expressions)
+        return;
+
+    unsigned int i;
+    for (i = 0; i < root->pcre_metas; ++i) {
+        const struct cli_pcre_data *pd = &root->pcre_metatable[i]->pdata;
+        uint32_t options;
+        if (pd->re && pcre2_pattern_info(pd->re, PCRE2_INFO_ALLOPTIONS, &options) == 0 &&
+            !(options & ~(PCRE2_CASELESS | PCRE2_DOTALL)))
+            expressions[i] = pd->expression;
+    }
+    size_t covered = 0;
+    root->extra->argon_pcre_atoms = argon_matrix_pcre_atom_gate_compile(expressions, root->pcre_metas, &covered);
+    if (root->extra->argon_pcre_atoms && cli_argon_enabled("CLAMAV_ARGON_TRACE"))
+        cli_warnmsg("Argon PCRE atom gate covers %zu of %u regexes\n", covered, root->pcre_metas);
+    free(expressions);
+}
+
+static const uint32_t *pcre_container_type(const struct cli_matcher *root, const struct cli_pcre_meta *pm)
+{
+    if (!pm->lsigid[0] || pm->lsigid[1] >= root->ac_lsigs)
+        return NULL;
+
+    const struct cli_ac_lsig *sig = root->ac_lsigtable[pm->lsigid[1]];
+    return sig && sig->type == CLI_LSIG_NORMAL ? sig->tdb.container : NULL;
+}
+
+static bool pcre_container_miss(const struct cli_matcher *root, const struct cli_pcre_meta *pm, cli_file_t container)
+{
+    const uint32_t *type = pcre_container_type(root, pm);
+    return type && *type != container;
+}
+#endif
+
+#ifdef HAVE_ARGON_VECTORSCAN
+static void build_pcre_vectorscan_gate(struct cli_matcher *root, bool optimized, bool legacy)
+{
+    size_t count = root->pcre_metas;
+    bool slices = optimized || (legacy && cli_argon_enabled("CLAMAV_ARGON_PCRE_VECTORSCAN_SLICES"));
+    bool deduplicate = legacy && cli_argon_enabled("CLAMAV_ARGON_PCRE_VECTORSCAN_DEDUP");
+    bool generic_only = legacy && cli_argon_enabled("CLAMAV_ARGON_PCRE_CONTAINER_GROUP");
+    bool limit_width = optimized || (legacy && cli_argon_enabled("CLAMAV_ARGON_PCRE_VECTORSCAN_WIDTH_GUARD"));
+    if (!count || count > CLI_ARGON_PCRE_VECTORSCAN_MAX_SLOTS ||
+        (!slices && !(legacy && cli_argon_enabled("CLAMAV_ARGON_PCRE_VECTORSCAN"))) ||
+        !cli_matcher_extra_ensure(root) || root->extra->argon_pcre_vectorscan)
+        return;
+
+    const char **expressions = cli_max_calloc(count, sizeof(*expressions));
+    uint32_t *options = cli_max_calloc(count, sizeof(*options));
+    uint32_t *newlines = cli_max_calloc(count, sizeof(*newlines));
+    if (expressions && options && newlines) {
+        size_t i, covered = 0, wide = 0;
+        for (i = 0; i < count; ++i) {
+            const struct cli_pcre_meta *pm = root->pcre_metatable[i];
+            const struct cli_pcre_data *pd = &pm->pdata;
+            if (!pd->re || (pm->flags & CLI_PCRE_DISABLED))
+                continue;
+            /* Only the optional Vectorscan compilation is skipped. The
+             * already compiled PCRE keeps the ordinary verification path. */
+            uint32_t minimum = 0;
+            if (limit_width && pcre2_pattern_info(pd->re, PCRE2_INFO_MINLENGTH, &minimum) == 0 &&
+                minimum > 8192) {
+                wide++;
+                continue;
+            }
+            if ((!generic_only || !pcre_container_type(root, pm)) &&
+                (slices || pm->offdata[0] == CLI_OFF_ANY) &&
+                pcre2_pattern_info(pd->re, PCRE2_INFO_ALLOPTIONS, &options[i]) == 0 &&
+                pcre2_pattern_info(pd->re, PCRE2_INFO_NEWLINE, &newlines[i]) == 0)
+                expressions[i] = pd->expression;
+        }
+        root->extra->argon_pcre_vectorscan = cli_argon_pcre_vectorscan_compile(expressions, options,
+                                                                      newlines, count, deduplicate, &covered);
+        root->extra->argon_pcre_vectorscan_slices = slices;
+        root->extra->argon_reuse_scratch = optimized || (legacy && cli_argon_enabled("CLAMAV_ARGON_VECTORSCAN_REUSE_SCRATCH"));
+        if (root->extra->argon_pcre_vectorscan && cli_argon_enabled("CLAMAV_ARGON_TRACE")) {
+            cli_warnmsg("Argon Vectorscan PCRE gate covers %zu of %zu regexes\n", covered, count);
+            if (wide)
+                cli_warnmsg("Argon Vectorscan PCRE width screen excluded %zu wide expressions\n", wide);
+        }
+    }
+    free(newlines);
+    free(options);
+    free(expressions);
+}
+#endif
+
+cl_error_t cli_pcre_build_with_options(struct cli_matcher *root, long long unsigned match_limit,
+                                       long long unsigned recmatch_limit, const struct cli_dconf *dconf,
+                                       uint64_t engine_options)
 {
     unsigned int i;
     cl_error_t ret;
@@ -375,6 +505,22 @@ cl_error_t cli_pcre_build(struct cli_matcher *root, long long unsigned match_lim
 
     if (dconf && !(dconf->pcre & PCRE_CONF_SUPPORT))
         disable_all = 1;
+
+#ifdef HAVE_ARGON_MATCHER
+    const bool optimized = (engine_options & ENGINE_OPTIONS_ARGON_MATCHER) != 0;
+    const bool legacy = !(engine_options & ENGINE_OPTIONS_ARGON_CONFIGURED);
+    const char *regex_backend = optimized ? "re2" : (legacy ? getenv("CLAMAV_ARGON_REGEX") : NULL);
+    const bool use_jit_gate = optimized || (legacy && cli_argon_enabled("CLAMAV_ARGON_PCRE_JIT_GATE"));
+    const bool small_input_probe = optimized || (legacy && cli_argon_enabled("CLAMAV_ARGON_PCRE_JIT_SMALL_INPUT_PROBE"));
+    if (!disable_all && root->pcre_metas && (regex_backend || use_jit_gate) &&
+        cli_matcher_extra_ensure(root) && !root->extra->argon_pcre_slots) {
+        root->extra->argon_pcre_slots = cli_max_calloc(root->pcre_metas, sizeof(*root->extra->argon_pcre_slots));
+        if (root->extra->argon_pcre_slots)
+            root->extra->argon_pcre_slot_count = root->pcre_metas;
+    }
+#else
+    (void)engine_options;
+#endif
 
     for (i = 0; i < root->pcre_metas; ++i) {
         pm = root->pcre_metatable[i];
@@ -400,6 +546,9 @@ cl_error_t cli_pcre_build(struct cli_matcher *root, long long unsigned match_lim
             pm->flags &= ~(CLI_PCRE_GLOBAL);
         }
 
+#ifdef HAVE_ARGON_MATCHER
+        pm->flags &= ~CLI_PCRE_ARGON_SMALL_JIT;
+#endif
         /* options override through metadata manipulation */
         // pm->pdata.options |= PCRE2_NEVER_UTF; /* disables (?UTF*) potential security vuln */
         // pm->pdata.options |= PCRE2_UCP;
@@ -419,9 +568,53 @@ cl_error_t cli_pcre_build(struct cli_matcher *root, long long unsigned match_lim
             pm->flags |= CLI_PCRE_DISABLED; /* disable the pcre, currently will terminate execution */
             return ret;
         }
+#ifdef HAVE_ARGON_MATCHER
+        struct cli_argon_pcre_slot *slot = root->extra && i < root->extra->argon_pcre_slot_count
+                                              ? &root->extra->argon_pcre_slots[i] : NULL;
+        uint32_t actual_options, newline;
+        if (slot && pcre2_pattern_info(pm->pdata.re, PCRE2_INFO_ALLOPTIONS, &actual_options) == 0) {
+            if (match_limit == CLI_DEFAULT_PCRE_MATCH_LIMIT &&
+                recmatch_limit == CLI_DEFAULT_PCRE_RECMATCH_LIMIT &&
+                pcre2_pattern_info(pm->pdata.re, PCRE2_INFO_NEWLINE, &newline) == 0) {
+                slot->regex = cli_argon_compile_regex(pm->pdata.expression, actual_options, newline,
+                                                         match_limit, recmatch_limit, regex_backend);
+            }
+            /* The low-level JIT entry point assumes a valid subject. In 8-bit
+             * non-UTF mode every byte is valid. Preserve interpreter errors
+             * from rule-authored resource limits even on a JIT miss. */
+            if (!slot->regex && !(actual_options & PCRE2_UTF) &&
+                use_jit_gate &&
+                !pcre_has_embedded_limits(pm->pdata.re) &&
+                pcre2_jit_compile(pm->pdata.re, PCRE2_JIT_COMPLETE) == 0) {
+                size_t jit_size;
+                slot->jit_gate = pcre2_pattern_info(pm->pdata.re, PCRE2_INFO_JITSIZE, &jit_size) == 0 &&
+                                     jit_size > 0;
+                /* Use the limit installed in the compiled match context.
+                 * Public engine settings can change after compilation. */
+                if (slot->jit_gate &&
+                    match_limit <= UINT32_MAX && match_limit > ARGON_SMALL_JIT_MATCH_LIMIT &&
+                    small_input_probe)
+                    pm->flags |= CLI_PCRE_ARGON_SMALL_JIT;
+            }
+        }
+#endif
     }
+#ifdef HAVE_ARGON_MATCHER
+    if (!disable_all && legacy)
+        build_pcre_atom_gate(root);
+#endif
+#ifdef HAVE_ARGON_VECTORSCAN
+    if (!disable_all && (optimized || legacy))
+        build_pcre_vectorscan_gate(root, optimized, legacy);
+#endif
 
     return CL_SUCCESS;
+}
+
+cl_error_t cli_pcre_build(struct cli_matcher *root, long long unsigned match_limit,
+                          long long unsigned recmatch_limit, const struct cli_dconf *dconf)
+{
+    return cli_pcre_build_with_options(root, match_limit, recmatch_limit, dconf, 0);
 }
 
 /* TODO - handle VI and Macro offset types */
@@ -514,6 +707,16 @@ void cli_pcre_freeoff(struct cli_pcre_off *data)
     }
 }
 
+#ifdef HAVE_ARGON_MATCHER
+static bool pcre_small_jit_input(cli_ctx *ctx)
+{
+    if (!ctx || !ctx->recursion_stack || !ctx->recursion_stack_size)
+        return false;
+    const size_t input = cli_recursion_stack_get_size(ctx, 0);
+    return input && input <= ARGON_SMALL_JIT_MAX_BYTES;
+}
+#endif
+
 int cli_pcre_qoff(struct cli_pcre_meta *pm, uint32_t length, uint32_t *adjbuffer, uint32_t *adjshift)
 {
     if (!pm)
@@ -561,11 +764,43 @@ cl_error_t cli_pcre_scanbuf(const unsigned char *buffer, uint32_t length, const 
         return CL_SUCCESS;
 
     memset(&p_res, 0, sizeof(p_res));
+#ifdef HAVE_ARGON_VECTORSCAN
+    uint8_t *vectorscan_candidates = NULL;
+    bool vectorscan_attempted = false;
+#endif
+#ifdef HAVE_ARGON_MATCHER
+    pcre2_match_data *jit_data = NULL;
+    pcre2_match_context *jit_probe_context = NULL;
+    const bool trace = cli_argon_enabled("CLAMAV_ARGON_TRACE");
+    const bool small_input = pcre_small_jit_input(ctx);
+    const uint64_t engine_options = ctx && ctx->engine ? ctx->engine->engine_options : 0;
+    const bool optimized = (engine_options & ENGINE_OPTIONS_ARGON_MATCHER) != 0;
+    const bool legacy = !(engine_options & ENGINE_OPTIONS_ARGON_CONFIGURED);
+    bool jit_data_attempted = false, jit_probe_attempted = false;
+    uint8_t *atom_candidates = NULL;
+    bool atom_candidates_attempted = false;
+    /* Only the full-fmap caller uses this offset table. Buffer-based scanners
+     * can add a layer between regex matching and logical signature evaluation. */
+    bool container_known = data && ctx && ctx->engine && !cli_debug_flag &&
+                           (ctx->engine->engine_options & ENGINE_OPTIONS_DISABLE_CACHE);
+    bool early_container_gate = container_known && legacy &&
+                                (cli_argon_enabled("CLAMAV_ARGON_PCRE_CONTAINER_EARLY") ||
+                                 cli_argon_enabled("CLAMAV_ARGON_PCRE_CONTAINER_GROUP"));
+    bool container_gate = container_known &&
+                          (optimized || early_container_gate ||
+                           (legacy && cli_argon_enabled("CLAMAV_ARGON_PCRE_CONTAINER_GATE")));
+    cli_file_t container = container_gate ? cli_recursion_stack_get_type(ctx, -2) : CL_TYPE_ANY;
+#endif
 
     for (i = 0; i < root->pcre_metas; ++i) {
 
         pm = root->pcre_metatable[i];
         pd = &(pm->pdata);
+#ifdef HAVE_ARGON_MATCHER
+        static const struct cli_argon_pcre_slot inactive_slot = {0};
+        const struct cli_argon_pcre_slot *slot = root->extra && i < root->extra->argon_pcre_slot_count
+                                                  ? &root->extra->argon_pcre_slots[i] : &inactive_slot;
+#endif
 
         /* skip checking and running disabled pcres */
         if (pm->flags & CLI_PCRE_DISABLED) {
@@ -647,14 +882,155 @@ cl_error_t cli_pcre_scanbuf(const unsigned char *buffer, uint32_t length, const 
                 break;
             }
 
-            /* reset the match results */
-            if ((ret = cli_pcre_results_reset(&p_res, pd)) != CL_SUCCESS)
+            bool alternate = false;
+            bool timing_started = false;
+#ifdef HAVE_ARGON_MATCHER
+            bool jit_eligible = slot->jit_gate && options == 0 &&
+                                !cli_debug_flag && offset <= adjlength;
+            if (early_container_gate && jit_eligible && pcre_container_miss(root, pm, container)) {
+                if (trace)
+                    cli_warnmsg("Argon PCRE container gate skipped regex execution\n");
+                rc = PCRE2_ERROR_NOMATCH;
+                p_res.err = CL_SUCCESS;
+                p_res.match[0] = p_res.match[1] = 0;
                 break;
-
-            /* performance metrics */
-            cli_event_time_start(p_sigevents, pm->sigtime_id);
-            rc = cli_pcre_match(pd, buffer + adjbuffer, adjlength, offset, options, &p_res);
-            cli_event_time_stop(p_sigevents, pm->sigtime_id);
+            }
+#endif
+#ifdef HAVE_ARGON_VECTORSCAN
+            /* The syntax certificate rejects subject-relative assertions.
+             * A consuming substring accepted in a slice also exists in the
+             * parent buffer. Anchoring and offsets still run in PCRE2. */
+            if (root->extra && root->extra->argon_pcre_vectorscan && !cli_debug_flag &&
+                (root->extra->argon_pcre_vectorscan_slices ||
+                 (adjbuffer == 0 && adjlength == length && options == 0))) {
+                const struct hs_database *database = vectorscan_attempted ? NULL :
+                    cli_argon_pcre_vectorscan_database(root->extra->argon_pcre_vectorscan, i);
+                if (database) {
+                    vectorscan_attempted = true;
+                    vectorscan_candidates = cli_max_malloc(root->pcre_metas);
+                    if (vectorscan_candidates) {
+                        struct hs_scratch *scratch = cli_argon_vectorscan_scratch(database, root, ctx);
+                        if (cli_argon_pcre_vectorscan_candidates(root->extra->argon_pcre_vectorscan, buffer, length,
+                                                                 vectorscan_candidates, root->pcre_metas, scratch) != 0) {
+                            free(vectorscan_candidates);
+                            vectorscan_candidates = NULL;
+                        }
+                    }
+                    if (cli_checktimelimit(ctx) != CL_SUCCESS) {
+                        ret = CL_ETIMEOUT;
+                        break;
+                    }
+                }
+                if (vectorscan_candidates && !vectorscan_candidates[i]) {
+                    if (trace)
+                        cli_warnmsg("Argon Vectorscan PCRE gate skipped native execution\n");
+                    rc = PCRE2_ERROR_NOMATCH;
+                    p_res.err = CL_SUCCESS;
+                    p_res.match[0] = p_res.match[1] = 0;
+                    break;
+                }
+            }
+#endif
+#ifdef HAVE_ARGON_MATCHER
+            if (root->extra && root->extra->argon_pcre_atoms && !cli_debug_flag) {
+                if (!atom_candidates_attempted) {
+                    atom_candidates_attempted = true;
+                    atom_candidates = cli_max_malloc(root->pcre_metas);
+                    if (atom_candidates &&
+                        argon_matrix_pcre_atom_gate_candidates(root->extra->argon_pcre_atoms, buffer, length,
+                                                              atom_candidates, root->pcre_metas) != 0) {
+                        free(atom_candidates);
+                        atom_candidates = NULL;
+                    }
+                }
+                /* Every match window is a slice of buffer. An atom absent
+                 * from the whole buffer is also absent from that window. */
+                if (atom_candidates && !atom_candidates[i]) {
+                    if (trace)
+                        cli_warnmsg("Argon PCRE atom gate skipped native execution\n");
+                    rc = PCRE2_ERROR_NOMATCH;
+                    p_res.err = CL_SUCCESS;
+                    p_res.match[0] = p_res.match[1] = 0;
+                    break;
+                }
+            }
+            if (slot->regex && options == 0 && !cli_debug_flag) {
+                size_t start = 0, end = 0;
+                cli_event_time_start(p_sigevents, pm->sigtime_id);
+                int status = argon_matrix_byte_regex_find(slot->regex, buffer + adjbuffer,
+                                                          adjlength, offset, &start, &end);
+                cli_event_time_stop(p_sigevents, pm->sigtime_id);
+                if (status >= 0) {
+                    alternate = true;
+                    p_res.err = CL_SUCCESS;
+                    p_res.match[0] = (uint32_t)start;
+                    p_res.match[1] = (uint32_t)end;
+                    rc = status ? 1 : PCRE2_ERROR_NOMATCH;
+                    if (trace)
+                        cli_warnmsg("Argon regex replaced native execution\n");
+                }
+            }
+            if (!alternate && jit_eligible) {
+                if (container_gate && !early_container_gate && pcre_container_miss(root, pm, container)) {
+                    if (trace)
+                        cli_warnmsg("Argon PCRE container gate skipped JIT execution\n");
+                    rc = PCRE2_ERROR_NOMATCH;
+                    p_res.err = CL_SUCCESS;
+                    p_res.match[0] = p_res.match[1] = 0;
+                    break;
+                }
+                if (!jit_data_attempted) {
+                    jit_data_attempted = true;
+                    jit_data = pcre2_match_data_create(1, NULL);
+                }
+                pcre2_match_context *jit_context = pd->mctx;
+                if ((pm->flags & CLI_PCRE_ARGON_SMALL_JIT) && small_input &&
+                    adjlength <= ARGON_SMALL_JIT_MAX_BYTES) {
+                    if (!jit_probe_attempted) {
+                        jit_probe_attempted = true;
+                        jit_probe_context = pcre2_match_context_copy(pd->mctx);
+                        if (jit_probe_context &&
+                            pcre2_set_match_limit(jit_probe_context, ARGON_SMALL_JIT_MATCH_LIMIT) != 0) {
+                            pcre2_match_context_free(jit_probe_context);
+                            jit_probe_context = NULL;
+                        }
+                    }
+                    jit_context = jit_probe_context;
+                }
+                if (jit_data && jit_context) {
+                    cli_event_time_start(p_sigevents, pm->sigtime_id);
+                    timing_started = true;
+                    int jit_status = pcre2_jit_match(pd->re, buffer + adjbuffer, adjlength, offset,
+                                                    0, jit_data, jit_context);
+                    if (jit_status == PCRE2_ERROR_NOMATCH) {
+                        cli_event_time_stop(p_sigevents, pm->sigtime_id);
+                        alternate = true;
+                        rc = PCRE2_ERROR_NOMATCH;
+                        p_res.err = CL_SUCCESS;
+                        p_res.match[0] = p_res.match[1] = 0;
+                        if (trace)
+                            cli_warnmsg("Argon PCRE JIT gate skipped native execution\n");
+                    }
+                }
+            }
+#endif
+            if (!alternate) {
+                int native_options = options;
+#ifdef HAVE_ARGON_MATCHER
+                if (slot->jit_gate)
+                    native_options |= PCRE2_NO_JIT;
+#endif
+                if ((ret = cli_pcre_results_reset(&p_res, pd)) != CL_SUCCESS) {
+                    if (timing_started)
+                        cli_event_time_stop(p_sigevents, pm->sigtime_id);
+                    break;
+                }
+                /* A JIT probe and its native verification are one evaluation. */
+                if (!timing_started)
+                    cli_event_time_start(p_sigevents, pm->sigtime_id);
+                rc = cli_pcre_match(pd, buffer + adjbuffer, adjlength, offset, native_options, &p_res);
+                cli_event_time_stop(p_sigevents, pm->sigtime_id);
+            }
             /* if debug, generate a match report */
             if (cli_debug_flag)
                 cli_pcre_report(pd, buffer + adjbuffer, adjlength, rc, &p_res);
@@ -735,6 +1111,14 @@ cl_error_t cli_pcre_scanbuf(const unsigned char *buffer, uint32_t length, const 
     }
 
     /* free match results */
+#ifdef HAVE_ARGON_VECTORSCAN
+    free(vectorscan_candidates);
+#endif
+#ifdef HAVE_ARGON_MATCHER
+    pcre2_match_data_free(jit_data);
+    pcre2_match_context_free(jit_probe_context);
+    free(atom_candidates);
+#endif
     cli_pcre_results_free(&p_res);
 
     return ret;
@@ -774,6 +1158,24 @@ void cli_pcre_freetable(struct cli_matcher *root)
         MPOOL_FREE(root->mempool, pm);
     }
 
+    if (root->extra) {
+#ifdef HAVE_ARGON_MATCHER
+        if (root->extra->argon_pcre_slots) {
+            for (i = 0; i < root->extra->argon_pcre_slot_count; ++i)
+                argon_matrix_byte_regex_free(root->extra->argon_pcre_slots[i].regex);
+            free(root->extra->argon_pcre_slots);
+            root->extra->argon_pcre_slots = NULL;
+            root->extra->argon_pcre_slot_count = 0;
+        }
+        argon_matrix_pcre_atom_gate_free(root->extra->argon_pcre_atoms);
+        root->extra->argon_pcre_atoms = NULL;
+#endif
+#ifdef HAVE_ARGON_VECTORSCAN
+        cli_argon_pcre_vectorscan_free(root->extra->argon_pcre_vectorscan);
+        root->extra->argon_pcre_vectorscan = NULL;
+#endif
+        cli_matcher_extra_release(root);
+    }
     /* free holding structures and set count to zero */
     MPOOL_FREE(root->mempool, root->pcre_metatable);
     root->pcre_metatable = NULL;

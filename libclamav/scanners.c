@@ -61,6 +61,9 @@
 #include "matcher-ac.h"
 #include "matcher-bm.h"
 #include "matcher.h"
+#ifdef HAVE_ARGON_MATCHER
+#include "argon_matcher.h"
+#endif
 #include "ole2_extract.h"
 #include "vba_extract.h"
 #include "xlm_extract.h"
@@ -5917,6 +5920,9 @@ static cl_error_t scan_common(
     cl_error_t ret;
 
     cli_ctx ctx = {0};
+#ifdef HAVE_ARGON_VECTORSCAN
+    ctx.argon_owns_scan_scratch = true;
+#endif
 
     bool logg_initialized = false;
 
@@ -6389,6 +6395,9 @@ done:
         free(ctx.recursion_stack);
     }
 
+#ifdef HAVE_ARGON_MATCHER
+    cli_argon_free_scan_scratch(&ctx);
+#endif
     if (NULL != ctx.options) {
         free(ctx.options);
     }

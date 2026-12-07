@@ -25,6 +25,8 @@
 
 #include <stdio.h>
 #include <assert.h>
+#include <limits.h>
+#include <string.h>
 
 #include "clamav.h"
 #include "memory.h"
@@ -155,7 +157,95 @@ cl_error_t cli_bm_init(struct cli_matcher *root)
     return CL_SUCCESS;
 }
 
-cl_error_t cli_bm_initoff(const struct cli_matcher *root, struct cli_bm_off *data, const struct cli_target_info *info)
+static inline uint32_t bm_exact_seed(const unsigned char *bytes)
+{
+    return ((uint32_t)bytes[0] << 16) | ((uint32_t)bytes[1] << 8) | bytes[2];
+}
+
+void cli_bm_prepare_exact_seeds(struct cli_matcher *root, bool enabled)
+{
+    if (root->type != TARGET_GENERIC || root->bm_offmode || !root->bm_patterns ||
+        !root->bm_suffix || BM_MIN_LENGTH != BM_BLOCK_SIZE)
+        return;
+    if (!enabled) {
+        if (root->extra && root->extra->bm_exact_seeds) {
+            free(root->extra->bm_exact_seeds);
+            root->extra->bm_exact_seeds = NULL;
+            root->extra->bm_exact_seed_patterns = 0;
+            cli_matcher_extra_release(root);
+        }
+        return;
+    }
+    struct cli_matcher_extra *extra = cli_matcher_extra_ensure(root);
+    if (!extra)
+        return;
+    if (extra->bm_exact_seeds && extra->bm_exact_seed_patterns == root->bm_patterns)
+        return;
+    /* One bit for each possible three-byte seed. */
+    uint8_t *seeds = cli_max_calloc(1u << 21, 1);
+    if (!seeds) {
+        cli_matcher_extra_release(root);
+        return;
+    }
+    unsigned int slot;
+    for (slot = 0; slot <= HASH(255, 255, 255); ++slot) {
+        const struct cli_bm_patt *patt;
+        for (patt = root->bm_suffix[slot]; patt; patt = patt->next) {
+            uint32_t seed = bm_exact_seed(patt->pattern);
+            seeds[seed >> 3] |= (uint8_t)(1u << (seed & 7u));
+        }
+    }
+    free(extra->bm_exact_seeds);
+    extra->bm_exact_seeds = seeds;
+    extra->bm_exact_seed_patterns = root->bm_patterns;
+}
+
+/* The existing sorter compares offsets via a signed difference. Preserve
+ * its order on large spans by leaving those offsets on the existing path. */
+static bool bm_radix_sort_offsets(uint32_t *offsets, uint32_t count)
+{
+    uint32_t i, minimum = offsets[0], maximum = offsets[0], variation = 0;
+    bool sorted = true;
+    for (i = 1; i < count; ++i) {
+        minimum = MIN(minimum, offsets[i]);
+        maximum = MAX(maximum, offsets[i]);
+        variation |= offsets[i] ^ offsets[0];
+        sorted &= offsets[i - 1] <= offsets[i];
+    }
+    if (maximum - minimum > INT32_MAX)
+        return false;
+    if (sorted)
+        return true;
+
+    uint32_t *scratch = cli_max_calloc(count, sizeof(*scratch));
+    if (!scratch)
+        return false;
+    uint32_t *input = offsets, *output = scratch;
+    unsigned int bits;
+    for (bits = 0; bits < 32; bits += 8) {
+        if (!((variation >> bits) & 255u))
+            continue;
+        uint32_t bins[256] = {0}, cursor = 0;
+        for (i = 0; i < count; ++i)
+            ++bins[(input[i] >> bits) & 255u];
+        for (i = 0; i < 256; ++i) {
+            uint32_t size = bins[i];
+            bins[i] = cursor;
+            cursor += size;
+        }
+        for (i = 0; i < count; ++i)
+            output[bins[(input[i] >> bits) & 255u]++] = input[i];
+        uint32_t *previous = input;
+        input = output;
+        output = previous;
+    }
+    if (input != offsets)
+        memcpy(offsets, input, (size_t)count * sizeof(*offsets));
+    free(scratch);
+    return true;
+}
+
+cl_error_t cli_bm_initoff(const struct cli_matcher *root, struct cli_bm_off *data, const struct cli_target_info *info, bool optimize)
 {
     cl_error_t ret;
     unsigned int i;
@@ -201,7 +291,9 @@ cl_error_t cli_bm_initoff(const struct cli_matcher *root, struct cli_bm_off *dat
         }
     }
 
-    cli_qsort(data->offtab, data->cnt, sizeof(uint32_t), NULL);
+    if (!optimize || root->type != TARGET_PE || data->cnt < 128 || !bm_radix_sort_offsets(data->offtab, data->cnt)) {
+        cli_qsort(data->offtab, data->cnt, sizeof(*data->offtab), NULL);
+    }
     return CL_SUCCESS;
 }
 
@@ -217,6 +309,13 @@ void cli_bm_free(struct cli_matcher *root)
 {
     struct cli_bm_patt *patt, *prev;
     uint16_t i, size = HASH(255, 255, 255) + 1;
+
+    if (root->extra && root->extra->bm_exact_seeds) {
+        free(root->extra->bm_exact_seeds);
+        root->extra->bm_exact_seeds = NULL;
+        root->extra->bm_exact_seed_patterns = 0;
+        cli_matcher_extra_release(root);
+    }
 
     if (root->bm_shift)
         MPOOL_FREE(root->mempool, root->bm_shift);
@@ -274,7 +373,16 @@ cl_error_t cli_bm_scanbuff(const unsigned char *buffer, uint32_t length, const c
             return CL_CLEAN;
         i += offdata->offtab[offdata->pos] - offset;
     }
+    const uint8_t *seeds = !offdata && root->extra && root->extra->bm_exact_seed_patterns == root->bm_patterns ?
+        root->extra->bm_exact_seeds : NULL;
     for (; i < length - BM_BLOCK_SIZE + 1;) {
+        if (seeds) {
+            uint32_t seed = bm_exact_seed(buffer + i);
+            if (!(seeds[seed >> 3] & (1u << (seed & 7u)))) {
+                ++i;
+                continue;
+            }
+        }
         idx   = HASH(buffer[i], buffer[i + 1], buffer[i + 2]);
         shift = root->bm_shift[idx];
 

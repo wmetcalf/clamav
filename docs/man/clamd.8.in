@@ -8,6 +8,8 @@ clamd [options]
 .SH "DESCRIPTION"
 .LP
 The daemon listens for incoming connections on Unix and/or TCP socket and scans files or directories on demand. It reads the configuration from @CONFDIR@/clamd.conf
+.LP
+The daemon accepts \fB\-\-argon\-matcher[=yes/no]\fR and \fB\-\-optimize\-boyer\-moore[=yes/no]\fR as startup options. See \fBclamd.conf\fR(5) for the equivalent configuration directives.
 .SH "COMMANDS"
 .LP
 It's recommended to prefix clamd commands with the letter \fBz\fR (eg. zSCAN) to indicate that the command will be delimited by a NULL character and that clamd should continue reading command data until a NULL character is read. The null delimiter assures that the complete command and its entire argument will be processed as a single command. Alternatively commands may be prefixed with the letter \fBn\fR (e.g. nSCAN) to use a newline character as the delimiter. Clamd replies will honour the requested terminator in turn.

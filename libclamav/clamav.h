@@ -242,6 +242,9 @@ struct cl_scan_options {
 #define ENGINE_OPTIONS_PE_DUMPCERTS     0x10
 #define ENGINE_OPTIONS_TMPDIR_RECURSION 0x20
 #define ENGINE_OPTIONS_FIPS_LIMITS      0x40
+#define ENGINE_OPTIONS_ARGON_MATCHER    0x80
+#define ENGINE_OPTIONS_ARGON_CONFIGURED 0x100
+#define ENGINE_OPTIONS_OPTIMIZE_BM      0x200
 // clang-format on
 
 struct cl_engine;
@@ -343,6 +346,8 @@ enum cl_engine_field {
     CL_ENGINE_CVDCERTSDIR,         /** (char *) */
     CL_ENGINE_TMPDIR_RECURSION,    /** uint32_t */
     CL_ENGINE_FIPS_LIMITS,         /** uint32_t */
+    CL_ENGINE_ARGON_MATCHER,      /** bool, set before compiling the engine */
+    CL_ENGINE_OPTIMIZE_BOYER_MOORE, /** bool, set before compiling the engine */
 };
 
 enum bytecode_security {
@@ -430,6 +435,8 @@ extern struct cl_settings *cl_engine_settings_copy(const struct cl_engine *engin
  * @param settings      The settings.
  * @return cl_error_t   CL_SUCCESS if successful.
  * @return cl_error_t   CL_EMEM if a memory allocation error occurred.
+ * @return cl_error_t   CL_ENULLARG if either argument is NULL.
+ * @return cl_error_t   CL_ESTATE if the settings would change matcher options on a compiled engine.
  */
 extern cl_error_t cl_engine_settings_apply(struct cl_engine *engine, const struct cl_settings *settings);
 

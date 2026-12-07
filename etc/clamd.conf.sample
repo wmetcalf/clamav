@@ -347,6 +347,15 @@ Example
 # Default: no
 #DisableCache yes
 
+# Enable the Argon and Vectorscan acceleration profile. Requires both
+# libraries in the build. Existing signature verification remains active.
+# Default: no
+#ArgonMatcher yes
+
+# Enable the exact Boyer-Moore seed filter and PE offset table radix sort.
+# Default: no
+#OptimizeBoyerMoore yes
+
 # This option allows you to set the number of entries the cache can store.
 # The value should be a square number or will be rounded up to the nearest
 # square number.

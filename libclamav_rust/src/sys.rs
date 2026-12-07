@@ -642,8 +642,16 @@ pub struct cli_ctx_tag {
     pub time_limit: timeval,
     pub limit_exceeded: bool,
     pub abort_scan: bool,
+    pub argon_owns_scan_scratch: bool,
+    pub argon_scan_scratch: *mut hs_scratch,
+    pub argon_scratch_groups: u64,
 }
 pub type cli_ctx = cli_ctx_tag;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct hs_scratch {
+    _unused: [u8; 0],
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct icomtr {
@@ -1139,6 +1147,7 @@ pub struct cli_matcher {
     pub filter: *mut filter,
     pub maxpatlen: u16,
     pub ac_only: u8,
+    pub literal_group_trace: bool,
     pub pcre_metas: u32,
     pub pcre_metatable: *mut *mut cli_pcre_meta,
     pub pcre_reloff_num: u32,
@@ -1149,8 +1158,42 @@ pub struct cli_matcher {
     pub linked_bcs: u32,
     pub trans_array: *mut *mut *mut cli_ac_node,
     pub trans_cnt: usize,
-    pub trans_capacity: usize,
+    pub extra: *mut cli_matcher_extra,
     pub mempool: *mut mpool_t,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct cli_matcher_extra {
+    pub trans_capacity: usize,
+    pub literal_guard_groups: *mut cli_ac_guard_group,
+    pub bm_exact_seeds: *mut u8,
+    pub bm_exact_seed_patterns: u32,
+    pub argon_pcre_atoms: *mut ArgonMatrixPcreAtomGate,
+    pub argon_pcre_vectorscan: *mut cli_argon_pcre_vectorscan,
+    pub argon_pcre_slots: *mut cli_argon_pcre_slot,
+    pub argon_pcre_slot_count: u32,
+    pub argon_reuse_scratch: bool,
+    pub argon_pcre_vectorscan_slices: bool,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct cli_ac_guard_group {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ArgonMatrixPcreAtomGate {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct cli_argon_pcre_vectorscan {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct cli_argon_pcre_slot {
+    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

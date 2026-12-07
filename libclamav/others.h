@@ -199,6 +199,9 @@ typedef struct cli_ctx_tag {
     struct timeval time_limit;
     bool limit_exceeded; /* To guard against alerting on limits exceeded more than once, or storing that in the JSON metadata more than once. */
     bool abort_scan;     /* So we can guarantee a scan is aborted, even if CL_ETIMEOUT/etc. status is lost in the scan recursion stack. */
+    bool argon_owns_scan_scratch; /* Set by the top-level scan that frees the shared arena. */
+    struct hs_scratch *argon_scan_scratch;
+    uint64_t argon_scratch_groups;
 } cli_ctx;
 
 typedef struct {

@@ -600,7 +600,7 @@ cl_error_t load_regex_matcher(struct cl_engine *engine, struct regex_matcher *ma
 }
 
 /* Build the matcher list */
-cl_error_t cli_build_regex_list(struct regex_matcher *matcher)
+cl_error_t cli_build_regex_list_with_options(struct regex_matcher *matcher, uint64_t engine_options)
 {
     cl_error_t rc;
     if (!matcher)
@@ -611,12 +611,17 @@ cl_error_t cli_build_regex_list(struct regex_matcher *matcher)
     }
     cli_dbgmsg("Building regex list\n");
     cli_hashtab_free(&matcher->suffix_hash);
-    if ((rc = cli_ac_buildtrie(&matcher->suffixes)))
+    if ((rc = cli_ac_buildtrie_with_options(&matcher->suffixes, engine_options)))
         return rc;
     matcher->list_built = 1;
     cli_hashset_destroy(&matcher->sha2_256_pfx_set);
 
     return CL_SUCCESS;
+}
+
+cl_error_t cli_build_regex_list(struct regex_matcher *matcher)
+{
+    return cli_build_regex_list_with_options(matcher, 0);
 }
 
 /* Done with this matcher, free resources */

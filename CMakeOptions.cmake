@@ -114,6 +114,49 @@ option(ENABLE_SHARED_LIB
     "Build libclamav and/or libfreshclam shared libraries."
     ON)
 
+set(ARGON_MATCH_LIBRARY "" CACHE FILEPATH "Argon Matrix shared library")
+set(ARGON_MATCH_INCLUDE "" CACHE PATH "Directory containing argon_match.h")
+set(ARGON_VECTORSCAN_LIBRARY "" CACHE FILEPATH "Vectorscan library for Argon Matrix")
+set(ARGON_VECTORSCAN_INCLUDE "" CACHE PATH "Directory containing hs/hs.h")
+set(ARGON_RUNTIME_DIRS "" CACHE STRING "Extra runtime DLL directories for Windows Argon installers.")
+
+# Keep AUTO in the cache and resolve it on each configure. Explicit OFF
+# takes precedence over library paths and over automatic backend discovery.
+set(ENABLE_ARGON_MATCHER AUTO CACHE STRING "Argon Matrix support in shared libclamav (AUTO, ON, OFF).")
+set_property(CACHE ENABLE_ARGON_MATCHER PROPERTY STRINGS AUTO ON OFF)
+if(ENABLE_ARGON_MATCHER STREQUAL "AUTO")
+    if(ARGON_MATCH_LIBRARY)
+        set(ENABLE_ARGON_MATCHER ON)
+    else()
+        set(ENABLE_ARGON_MATCHER OFF)
+    endif()
+endif()
+
+set(ENABLE_ARGON_VECTORSCAN AUTO CACHE STRING "Argon Matrix Vectorscan backend (AUTO, ON, OFF).")
+set_property(CACHE ENABLE_ARGON_VECTORSCAN PROPERTY STRINGS AUTO ON OFF)
+if(ENABLE_ARGON_VECTORSCAN STREQUAL "AUTO")
+    if(ENABLE_ARGON_MATCHER AND ARGON_VECTORSCAN_LIBRARY)
+        set(ENABLE_ARGON_VECTORSCAN ON)
+    else()
+        set(ENABLE_ARGON_VECTORSCAN OFF)
+    endif()
+endif()
+
+if(ENABLE_ARGON_VECTORSCAN AND NOT ENABLE_ARGON_MATCHER)
+    message(FATAL_ERROR "ENABLE_ARGON_VECTORSCAN requires ENABLE_ARGON_MATCHER")
+endif()
+
+set(_argon_dll_dirs "")
+if(WIN32 AND ENABLE_ARGON_MATCHER)
+    set(_argon_dll_dirs ${ARGON_RUNTIME_DIRS})
+    get_filename_component(_argon_libdir "${ARGON_MATCH_LIBRARY}" DIRECTORY)
+    list(APPEND _argon_dll_dirs "${_argon_libdir}" "${_argon_libdir}/../bin")
+    if(ENABLE_ARGON_VECTORSCAN)
+        get_filename_component(_vectorscan_libdir "${ARGON_VECTORSCAN_LIBRARY}" DIRECTORY)
+        list(APPEND _argon_dll_dirs "${_vectorscan_libdir}" "${_vectorscan_libdir}/../bin")
+    endif()
+endif()
+
 option(ENABLE_UNRAR
     "Build & install libclamunrar."
     ${ENABLE_UNRAR_DEFAULT})

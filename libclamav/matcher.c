@@ -35,6 +35,7 @@
 #include "clamav.h"
 #include "clamav_rust.h"
 #include "others.h"
+
 #include "matcher-ac.h"
 #include "matcher-bm.h"
 #include "matcher-pcre.h"
@@ -59,6 +60,23 @@
 #include "yara_clam.h"
 #include "yara_exec.h"
 #endif
+
+struct cli_matcher_extra *cli_matcher_extra_ensure(struct cli_matcher *root)
+{
+    if (!root->extra)
+        root->extra = cli_max_calloc(1, sizeof(*root->extra));
+    return root->extra;
+}
+
+void cli_matcher_extra_release(struct cli_matcher *root)
+{
+    if (!root->extra || root->trans_array || root->extra->literal_guard_groups ||
+        root->extra->argon_pcre_atoms || root->extra->argon_pcre_vectorscan ||
+        root->extra->argon_pcre_slots || root->extra->bm_exact_seeds)
+        return;
+    free(root->extra);
+    root->extra = NULL;
+}
 
 #ifdef CLI_PERF_LOGGING
 
@@ -1220,7 +1238,8 @@ cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, str
         if (target_ac_root->bm_offmode) {
             if (ctx->fmap->len >= CLI_DEFAULT_BM_OFFMODE_FSIZE) {
                 /* Recalculate the relative offsets in boyer-moore signatures (e.g. those that are based on pe/elf/macho section start/end). */
-                ret = cli_bm_initoff(target_ac_root, &bm_offsets_table, &info);
+                ret = cli_bm_initoff(target_ac_root, &bm_offsets_table, &info,
+                                     (ctx->engine->engine_options & ENGINE_OPTIONS_OPTIMIZE_BM) != 0);
                 if (CL_SUCCESS != ret) {
                     goto done;
                 }

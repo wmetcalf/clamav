@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build inside the target Ubuntu release. Supply the Argon Matrix checkout.
+# Build inside the target Ubuntu release. Supply the Argon Matrix packages.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export PATH="/rust/bin:$PATH" RUSTC=/rust/bin/rustc CARGO_HOME=/cargo CARGO_BUILD_JOBS=4
@@ -11,18 +11,20 @@ if apt-cache show libvectorscan-dev >/dev/null 2>&1; then
 else
     vector_package=libhyperscan-dev
 fi
+arch=$(dpkg --print-architecture)
+argon_version=${ARGON_DEB_VERSION:-0.1.2-1+ubuntu$VERSION_ID}
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     ca-certificates git build-essential cmake pkg-config libclang-dev bison flex dpkg-dev \
     libbz2-dev libcurl4-openssl-dev libjson-c-dev libncurses-dev libpcre2-dev libssl-dev \
-    libxml2-dev zlib1g-dev libre2-dev "$vector_package"
-# Configure from the repository that Docker mounted at /src. Argon is an
-# external dependency and must be explicitly provided at /argon.
-test -r /argon/include/argon_match.h
-cargo rustc --manifest-path /argon/Cargo.toml --locked --release --lib \
-    --features capi,re2 --target-dir /work/argon-target -- -C link-arg=-Wl,-soname,libargon_matrix.so
+    libxml2-dev zlib1g-dev "$vector_package" \
+    "/argon-debs/libargon-matrix0_${argon_version}_${arch}.deb" \
+    "/argon-debs/libargon-matrix-dev_${argon_version}_${arch}.deb"
+test "$(dpkg-query -W -f='${Version}' libargon-matrix-dev)" = "$argon_version"
 prefix=/opt/clamav-argon
 stage=$(mktemp -d)
-argon_so=/work/argon-target/release/libargon_matrix.so
+trap 'rm -rf "$stage"' EXIT
+abi=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+argon_so="/usr/lib/$abi/libargon_matrix.so"
 hs_path=$(pkg-config --variable=libdir libhs)
 hs_include=$(pkg-config --variable=includedir libhs)
 cmake -S /src -B /work/clamav-build -DCMAKE_BUILD_TYPE=Release \
@@ -34,11 +36,10 @@ cmake -S /src -B /work/clamav-build -DCMAKE_BUILD_TYPE=Release \
     -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_MAN_PAGES=OFF \
     -DENABLE_JSON_SHARED=ON -DENABLE_UNRAR=ON \
     -DENABLE_ARGON_MATCHER=ON -DENABLE_ARGON_VECTORSCAN=ON \
-    -DARGON_MATCH_INCLUDE=/argon/include "-DARGON_MATCH_LIBRARY=$argon_so" \
+    -DARGON_MATCH_INCLUDE=/usr/include "-DARGON_MATCH_LIBRARY=$argon_so" \
     "-DARGON_VECTORSCAN_INCLUDE=$hs_include" "-DARGON_VECTORSCAN_LIBRARY=$hs_path/libhs.so"
 cmake --build /work/clamav-build --parallel 5
 DESTDIR="$stage" cmake --install /work/clamav-build
-install -m 0755 "$argon_so" "$stage$prefix/lib/libargon_matrix.so"
 install -d "$stage/DEBIAN" "$stage/usr/share/doc/clamav-argon"
 cat > "$stage$prefix/etc/freshclam.conf" <<'CONFIG'
 DatabaseOwner clamav-argon
@@ -57,17 +58,11 @@ fi
 POSTINST
 chmod 0755 "$stage/DEBIAN/postinst"
 install -m 0644 /src/COPYING.txt "$stage/usr/share/doc/clamav-argon/copyright"
-for notice in LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md; do
-    install -m 0644 "/argon/$notice" "$stage/usr/share/doc/clamav-argon/argon-$notice"
-done
-for notice in licenses/PCRE2-LICENCE.md licenses/SLJIT-LICENSE licenses/Rosetta-Squint-LICENSE \
-              vendor/pcre2-sys/LICENSE-MIT vendor/pcre2-sys/UNLICENSE; do
-    install -D -m 0644 "/argon/$notice" "$stage/usr/share/doc/clamav-argon/$notice"
-done
 cat > "$stage/usr/share/doc/clamav-argon/README.Debian" <<'README'
 ClamAV with optional Argon acceleration
 
-Binaries and libraries are installed together under /opt/clamav-argon.
+ClamAV is installed under /opt/clamav-argon. Argon Matrix is supplied by
+the libargon-matrix0 dependency.
 Use /opt/clamav-argon/bin/clamscan -d PATH_TO_RULES FILE for a direct scan.
 The bundled programs coexist with Ubuntu's clamav packages. The package
 installs no services and contains no signature database.
@@ -82,7 +77,7 @@ To enable the same options in clamd, set these directives in clamd.conf:
 Both matcher options default to off. To reproduce the benchmark cache setting,
 pass --disable-cache to clamscan or set DisableCache yes in clamd.conf.
 README
-arch=$(dpkg --print-architecture)
+printf "Argon Matrix build dependency: %s\n" "$argon_version" >> "$stage/usr/share/doc/clamav-argon/README.Debian"
 # A minimal control file supplies package context to dpkg-shlibdeps.
 mkdir -p /work/pkgmeta/debian
 cd /work/pkgmeta
@@ -95,8 +90,11 @@ done
 (("${#elf[@]}">0))
 deps=$(dpkg-shlibdeps -O --ignore-missing-info -l"$stage$prefix/lib" "${elf[@]}")
 depends=${deps#shlibs:Depends=}
-test -n "$depends"
-release=${ARGON_PACKAGE_RELEASE:-1}
+if [[ "$depends" != *"libargon-matrix0 ("* ]]; then
+    printf '%s\n' 'The generated package is missing its Argon Matrix runtime dependency' >&2
+    exit 1
+fi
+release=${ARGON_PACKAGE_RELEASE:-2}
 if [[ ! "$release" =~ ^[1-9][0-9]*$ ]]; then
     printf '%s\n' 'ARGON_PACKAGE_RELEASE must be a positive integer' >&2
     exit 2

@@ -366,11 +366,15 @@ pub unsafe extern "C" fn fuzzy_hash_rosetta_algorithm(name: *const c_char) -> u8
 ///
 /// # Safety
 /// file_bytes must be readable for file_size bytes. hash_out must hold four digests.
+///
+/// max_memory is the memory budget in bytes for decoding and hashing this image;
+/// 0 keeps the decoder's own limit. An image over the budget returns an error.
 #[no_mangle]
 pub unsafe extern "C" fn fuzzy_hash_calculate_rosetta_images(
     file_bytes: *const u8,
     file_size: usize,
     algorithms: u8,
+    max_memory: u64,
     hash_out: *mut sys::image_fuzzy_hash_t,
     err: *mut *mut FFIError,
 ) -> bool {
@@ -388,7 +392,7 @@ pub unsafe extern "C" fn fuzzy_hash_calculate_rosetta_images(
     }
 
     let buffer = slice::from_raw_parts(file_bytes, file_size);
-    let hashes = match calculate_rosetta_images(buffer, algorithms) {
+    let hashes = match calculate_rosetta_images(buffer, algorithms, max_memory) {
         Ok(hashes) => hashes,
         Err(error) => return ffi_error!(err = err, error),
     };
@@ -398,11 +402,54 @@ pub unsafe extern "C" fn fuzzy_hash_calculate_rosetta_images(
     true
 }
 
-fn calculate_rosetta_images(buffer: &[u8], algorithms: u8) -> Result<[[u8; 8]; 4], Error> {
+/// Peak bytes of memory per pixel for decoding one image and computing its
+/// hashes, on top of the file itself. Measured peaks are 3 to 6 bytes per pixel
+/// for JPEG, PNG, GIF, TIFF, BMP and WebP.
+#[cfg(feature = "rosetta-image-hash")]
+const ROSETTA_BYTES_PER_PIXEL: u64 = 7;
+
+/// The same figure for HEIC, which is decoded inside a WebAssembly sandbox that
+/// keeps its own working frames. The measured peak is about 12 bytes per pixel.
+#[cfg(feature = "rosetta-image-hash")]
+const ROSETTA_HEIC_BYTES_PER_PIXEL: u64 = 14;
+
+/// Turn the engine's per-image memory budget into decoder limits.
+///
+/// `max_memory` of 0 keeps the decoder's own pixel cap. HEIC is decoded in a
+/// WebAssembly sandbox whose CPU use is bounded by a fuel budget: start-up costs
+/// about 80 million units and high-entropy content about 1,200 per pixel, so
+/// 3,000 per pixel leaves headroom without letting a crafted file run for long.
+#[cfg(feature = "rosetta-image-hash")]
+fn rosetta_limits(max_memory: u64, is_heic: bool) -> rosetta_squint::DecodeLimits {
+    let limits = rosetta_squint::DecodeLimits::default();
+    let limits = if max_memory == 0 {
+        limits
+    } else {
+        let per_pixel = if is_heic {
+            ROSETTA_HEIC_BYTES_PER_PIXEL
+        } else {
+            ROSETTA_BYTES_PER_PIXEL
+        };
+        let pixels = (max_memory / per_pixel).max(1);
+        limits.with_max_pixels(usize::try_from(pixels).unwrap_or(usize::MAX))
+    };
+    let fuel = 100_000_000u64.saturating_add(3_000u64.saturating_mul(limits.max_pixels() as u64));
+    limits.with_heic_fuel(Some(fuel))
+}
+
+fn calculate_rosetta_images(
+    buffer: &[u8],
+    algorithms: u8,
+    max_memory: u64,
+) -> Result<[[u8; 8]; 4], Error> {
     #[cfg(feature = "rosetta-image-hash")]
     {
         panic::catch_unwind(|| {
-            let image = rosetta_squint::decode_to_image(buffer).map_err(Error::RosettaImageLoad)?;
+            let is_heic = rosetta_squint_decode::detect_format(buffer)
+                == Some(rosetta_squint_decode::Format::Heic);
+            let limits = rosetta_limits(max_memory, is_heic);
+            let image = rosetta_squint::decode_to_image_with_limits(buffer, &limits)
+                .map_err(Error::RosettaImageLoad)?;
             let mut hashes = [[0; 8]; 4];
             for algorithm in RosettaAlgorithm::ALL {
                 if algorithms & algorithm.flag() == 0 {
@@ -423,7 +470,7 @@ fn calculate_rosetta_images(buffer: &[u8], algorithms: u8) -> Result<[[u8; 8]; 4
     }
     #[cfg(not(feature = "rosetta-image-hash"))]
     {
-        let _ = (buffer, algorithms);
+        let _ = (buffer, algorithms, max_memory);
         Err(Error::RosettaUnavailable)
     }
 }
@@ -820,4 +867,47 @@ fn grayscale(image: &ImageBuffer<Rgb<u8>, Vec<u8>>) -> ImageBuffer<Luma<u8>, Vec
     }
 
     out
+}
+
+#[cfg(all(test, feature = "rosetta-image-hash"))]
+mod rosetta_limit_tests {
+    use super::rosetta_limits;
+
+    const BUDGET: u64 = 192 * 1024 * 1024;
+
+    #[test]
+    fn memory_budget_maps_to_pixels_and_fuel() {
+        let limits = rosetta_limits(BUDGET, false);
+        assert_eq!(limits.max_pixels() as u64, BUDGET / 7);
+        assert_eq!(limits.heic_fuel(), Some(100_000_000 + 3_000 * (BUDGET / 7)));
+    }
+
+    #[test]
+    fn default_budget_covers_a_12_megapixel_photo_in_every_format() {
+        let photo = 4032 * 3024;
+        assert!(rosetta_limits(BUDGET, false).max_pixels() >= photo);
+        assert!(rosetta_limits(BUDGET, true).max_pixels() >= photo);
+    }
+
+    #[test]
+    fn heic_gets_a_lower_pixel_limit_for_the_same_budget() {
+        let heic = rosetta_limits(BUDGET, true);
+        assert_eq!(heic.max_pixels() as u64, BUDGET / 14);
+        assert!(heic.max_pixels() < rosetta_limits(BUDGET, false).max_pixels());
+    }
+
+    #[test]
+    fn zero_budget_keeps_the_decoder_cap_but_still_bounds_heic() {
+        let default_cap = rosetta_squint::DecodeLimits::default().max_pixels();
+        let limits = rosetta_limits(0, true);
+        assert_eq!(limits.max_pixels(), default_cap);
+        assert!(limits.heic_fuel().is_some());
+    }
+
+    #[test]
+    fn huge_and_tiny_budgets_are_clamped() {
+        let default_cap = rosetta_squint::DecodeLimits::default().max_pixels();
+        assert_eq!(rosetta_limits(u64::MAX, false).max_pixels(), default_cap);
+        assert_eq!(rosetta_limits(1, false).max_pixels(), 1);
+    }
 }

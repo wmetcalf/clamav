@@ -1771,6 +1771,14 @@ int scanmanager(const struct optstruct *opts)
         }
     }
 
+    if ((opt = optget(opts, "max-rosetta-image-memory"))->active) {
+        if ((ret = cl_engine_set_num(engine, CL_ENGINE_MAX_ROSETTA_IMAGE_MEMORY, opt->numarg))) {
+            logg(LOGG_ERROR, "cli_engine_set_num(CL_ENGINE_MAX_ROSETTA_IMAGE_MEMORY) failed: %s\n", cl_strerror(ret));
+            ret = 2;
+            goto done;
+        }
+    }
+
     if ((opt = optget(opts, "max-scriptnormalize"))->active) {
         if ((ret = cl_engine_set_num(engine, CL_ENGINE_MAX_SCRIPTNORMALIZE, opt->numarg))) {
             logg(LOGG_ERROR, "cli_engine_set_num(CL_ENGINE_MAX_SCRIPTNORMALIZE) failed: %s\n", cl_strerror(ret));

@@ -779,6 +779,7 @@ pub struct cl_engine {
     pub maxhtmlnotags: u64,
     pub maxscriptnormalize: u64,
     pub maxziptypercg: u64,
+    pub maxrosettaimagememory: u64,
     pub maxpartitions: u32,
     pub maxiconspe: u32,
     pub maxrechwp3: u32,

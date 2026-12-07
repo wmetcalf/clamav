@@ -706,6 +706,17 @@ Negative values are not allowed.
 .br
 Default: 8M
 .TP
+\fBMaxRosettaImageMemory SIZE\fR
+This option sets the memory budget for decoding and hashing one image for Rosetta Squint signatures.
+.br
+The budget is converted to a pixel limit (7 bytes per pixel, 14 for HEIC, so the default allows about 28 megapixels, or 14 for HEIC) and a matching time limit for HEIC. Larger images are skipped by Rosetta matching and scanned normally otherwise.
+.br
+A value of 0 uses the decoder's own limit of 268 megapixels, which can cost about 1GB for one image.
+.br
+Negative values are not allowed.
+.br
+Default: 192M
+.TP
 \fBMaxScriptNormalize SIZE\fR
 This option sets the maximum size of a script file to normalize.
 .br

@@ -128,6 +128,23 @@ class TC(testcase.TestCase):
 
     @unittest.skipUnless(os.getenv('ENABLE_ROSETTA_IMAGE_HASH') == 'ON',
                          'requires a build with Rosetta Squint enabled')
+    def test_rosetta_memory_budget(self):
+        db = TC.path_tmp / 'rosetta-budget.ldb'
+        db.write_text('rosetta.logo;Engine:150-255,Target:0;0;r_phash#97e1789e2529c3c6\n')
+
+        # The budget allows 7 bytes per pixel, so 1K is far below any real image
+        # and the logo must be skipped instead of hashed.
+        for budget, found in [('1K', False), ('192M', True), ('0', True)]:
+            with self.subTest(budget=budget):
+                output = self.execute_command(
+                    f'{TC.valgrind} {TC.valgrind_args} {TC.clamscan} -d {db} '
+                    f'--max-rosetta-image-memory={budget} {TC.testfiles}'
+                )
+                assert output.ec == int(found), output.out + output.err
+                self.assertEqual('rosetta.logo.UNOFFICIAL FOUND' in output.out, found)
+
+    @unittest.skipUnless(os.getenv('ENABLE_ROSETTA_IMAGE_HASH') == 'ON',
+                         'requires a build with Rosetta Squint enabled')
     def test_rosetta_with_self_protection_database(self):
         (TC.path_tmp / 'rosetta.ldb').write_text(
             'rosetta.logo;Engine:150-255,Target:0;0;r_phash#97e1789e2529c3c6\n'

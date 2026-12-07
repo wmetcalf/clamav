@@ -198,6 +198,9 @@ This option enables detection by calculating a fuzzy hash of image (graphics) fi
 \fB\-\-scan\-rosetta\-image\-fuzzy\-hash[=yes(*)/no]\fR
 Match Rosetta Squint image signatures when the build supports them and the database contains them. Requires image scanning.
 .TP
+\fB\-\-max\-rosetta\-image\-memory=#n\fR
+Memory budget for decoding and hashing one image for Rosetta Squint signatures (default: 192M, enough for a 12 megapixel photo). The budget is converted to a pixel limit at 7 bytes per pixel, 14 for HEIC, and a matching time limit for HEIC. Larger images are skipped by Rosetta matching and scanned normally otherwise. A value of 0 uses the decoder's own limit of 268 megapixels, which can cost about 1GB for one image.
+.TP
 \fB\-\-alert\-broken[=yes/no(*)]\fR
 Alert on broken executable files (PE & ELF).
 .TP

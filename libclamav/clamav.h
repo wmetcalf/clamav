@@ -344,6 +344,7 @@ enum cl_engine_field {
     CL_ENGINE_CVDCERTSDIR,         /** (char *) */
     CL_ENGINE_TMPDIR_RECURSION,    /** uint32_t */
     CL_ENGINE_FIPS_LIMITS,         /** uint32_t */
+    CL_ENGINE_MAX_ROSETTA_IMAGE_MEMORY, /** uint64_t */
 };
 
 enum bytecode_security {

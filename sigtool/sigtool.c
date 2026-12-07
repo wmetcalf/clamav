@@ -382,7 +382,8 @@ static int fuzzy_img_file(char *filename, uint8_t rosetta_algorithm)
     bool calculated;
     if (rosetta_algorithm) {
         image_fuzzy_hash_t hashes[CLI_ROSETTA_HASH_COUNT];
-        calculated = fuzzy_hash_calculate_rosetta_images(mem, (size_t)st.st_size, rosetta_algorithm, hashes, &fuzzy_hash_calc_error);
+        /* 0: no scan-time memory budget, so any image the decoder accepts can be hashed. */
+        calculated = fuzzy_hash_calculate_rosetta_images(mem, (size_t)st.st_size, rosetta_algorithm, 0, hashes, &fuzzy_hash_calc_error);
         if (calculated) {
             while (!(rosetta_algorithm & (1u << index))) {
                 index++;

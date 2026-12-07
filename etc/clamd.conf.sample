@@ -680,6 +680,15 @@ Example
 # Default: 8M
 #MaxHTMLNoTags 16M
 
+# Memory budget for decoding and hashing one image for Rosetta Squint
+# signatures. The budget is converted to a pixel limit (7 bytes per pixel, 14
+# for HEIC, so the default allows about 28 megapixels, or 14 for HEIC) and a
+# matching time limit for HEIC. Larger images are skipped by Rosetta matching
+# and scanned normally otherwise. A value of 0 uses the decoder's own limit
+# of 268 megapixels, which can cost about 1GB for one image.
+# Default: 192M
+#MaxRosettaImageMemory 50M
+
 # Maximum size of a script file to normalize. Script content larger than this
 # value will not be normalized or scanned.
 # Note: disabling this limit or setting it too high may result in severe damage

@@ -4394,7 +4394,7 @@ static cl_error_t calculate_fuzzy_image_hash(cli_ctx *ctx, cli_file_t type, bool
     }
 
     if (rosetta) {
-        calculated = fuzzy_hash_calculate_rosetta_images(offset, image_len, algorithms, hashes, &fuzzy_hash_calc_error);
+        calculated = fuzzy_hash_calculate_rosetta_images(offset, image_len, algorithms, ctx->engine->maxrosettaimagememory, hashes, &fuzzy_hash_calc_error);
     } else {
         calculated = fuzzy_hash_calculate_image(offset, image_len, hashes[0].hash, sizeof(hashes[0].hash), &fuzzy_hash_calc_error);
     }

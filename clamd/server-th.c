@@ -1067,6 +1067,16 @@ int recvloop(int *socketds, unsigned nsockets, struct cl_engine *engine, unsigne
     val = cl_engine_get_num(engine, CL_ENGINE_MAX_SCRIPTNORMALIZE, NULL);
     logg(LOGG_INFO, "Limits: MaxScriptNormalize limit set to %llu bytes.\n", val);
 
+    if ((opt = optget(opts, "MaxRosettaImageMemory"))->active) {
+        if ((ret = cl_engine_set_num(engine, CL_ENGINE_MAX_ROSETTA_IMAGE_MEMORY, opt->numarg))) {
+            logg(LOGG_ERROR, "cli_engine_set_num(CL_ENGINE_MAX_ROSETTA_IMAGE_MEMORY) failed: %s\n", cl_strerror(ret));
+            cl_engine_free(engine);
+            return 1;
+        }
+    }
+    val = cl_engine_get_num(engine, CL_ENGINE_MAX_ROSETTA_IMAGE_MEMORY, NULL);
+    logg(LOGG_INFO, "Limits: MaxRosettaImageMemory limit set to %llu bytes.\n", val);
+
     if ((opt = optget(opts, "MaxZipTypeRcg"))->active) {
         if ((ret = cl_engine_set_num(engine, CL_ENGINE_MAX_ZIPTYPERCG, opt->numarg))) {
             logg(LOGG_ERROR, "cli_engine_set_num(CL_ENGINE_MAX_ZIPTYPERCG) failed: %s\n", cl_strerror(ret));

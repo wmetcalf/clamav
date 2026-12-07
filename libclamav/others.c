@@ -493,6 +493,7 @@ struct cl_engine *cl_engine_new(void)
     new->maxhtmlnormalize   = CLI_DEFAULT_MAXHTMLNORMALIZE;
     new->maxhtmlnotags      = CLI_DEFAULT_MAXHTMLNOTAGS;
     new->maxscriptnormalize = CLI_DEFAULT_MAXSCRIPTNORMALIZE;
+    new->maxrosettaimagememory = CLI_DEFAULT_MAXROSETTAIMAGEMEMORY;
     new->maxziptypercg      = CLI_DEFAULT_MAXZIPTYPERCG;
     new->cache_size         = CLI_DEFAULT_CACHE_SIZE;
 
@@ -695,6 +696,13 @@ cl_error_t cl_engine_set_num(struct cl_engine *engine, enum cl_engine_field fiel
             } else
                 engine->maxscriptnormalize = num;
             break;
+        case CL_ENGINE_MAX_ROSETTA_IMAGE_MEMORY:
+            if (num < 0) {
+                cli_warnmsg("MaxRosettaImageMemory: negative values are not allowed, using default: %u\n", CLI_DEFAULT_MAXROSETTAIMAGEMEMORY);
+                engine->maxrosettaimagememory = CLI_DEFAULT_MAXROSETTAIMAGEMEMORY;
+            } else
+                engine->maxrosettaimagememory = num;
+            break;
         case CL_ENGINE_MAX_ZIPTYPERCG:
             if (num < 0) {
                 cli_warnmsg("MaxZipTypeRcg: negative values are not allowed, using default: %u\n", CLI_DEFAULT_MAXZIPTYPERCG);
@@ -862,6 +870,8 @@ long long cl_engine_get_num(const struct cl_engine *engine, enum cl_engine_field
             return engine->maxscriptnormalize;
         case CL_ENGINE_MAX_ZIPTYPERCG:
             return engine->maxziptypercg;
+        case CL_ENGINE_MAX_ROSETTA_IMAGE_MEMORY:
+            return engine->maxrosettaimagememory;
         case CL_ENGINE_MIN_CC_COUNT:
             return engine->min_cc_count;
         case CL_ENGINE_MIN_SSN_COUNT:
@@ -1007,6 +1017,7 @@ struct cl_settings *cl_engine_settings_copy(const struct cl_engine *engine)
     settings->maxhtmlnormalize    = engine->maxhtmlnormalize;
     settings->maxhtmlnotags       = engine->maxhtmlnotags;
     settings->maxscriptnormalize  = engine->maxscriptnormalize;
+    settings->maxrosettaimagememory = engine->maxrosettaimagememory;
     settings->maxziptypercg       = engine->maxziptypercg;
     settings->min_cc_count        = engine->min_cc_count;
     settings->min_ssn_count       = engine->min_ssn_count;
@@ -1060,6 +1071,7 @@ cl_error_t cl_engine_settings_apply(struct cl_engine *engine, const struct cl_se
     engine->maxhtmlnormalize    = settings->maxhtmlnormalize;
     engine->maxhtmlnotags       = settings->maxhtmlnotags;
     engine->maxscriptnormalize  = settings->maxscriptnormalize;
+    engine->maxrosettaimagememory = settings->maxrosettaimagememory;
     engine->maxziptypercg       = settings->maxziptypercg;
     engine->min_cc_count        = settings->min_cc_count;
     engine->min_ssn_count       = settings->min_ssn_count;

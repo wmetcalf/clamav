@@ -393,6 +393,7 @@ struct cl_engine {
     uint64_t maxhtmlnotags;      /* max size for scanning normalized HTML */
     uint64_t maxscriptnormalize; /* max size to normalize scripts */
     uint64_t maxziptypercg;      /* max size to re-do zip filetype */
+    uint64_t maxrosettaimagememory; /* max memory to decode and hash one Rosetta image, 0 = library cap */
 
     /* Raw disk image max settings */
     uint32_t maxpartitions; /* max number of partitions to scan in a disk image */
@@ -460,6 +461,7 @@ struct cl_settings {
     uint64_t maxhtmlnotags;      /* max size for scanning normalized HTML */
     uint64_t maxscriptnormalize; /* max size to normalize scripts */
     uint64_t maxziptypercg;      /* max size to re-do zip filetype */
+    uint64_t maxrosettaimagememory; /* max memory to decode and hash one Rosetta image, 0 = library cap */
 
     /* Raw disk image max settings */
     uint32_t maxpartitions; /* max number of partitions to scan in a disk image */

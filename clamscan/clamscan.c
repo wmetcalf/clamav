@@ -356,6 +356,7 @@ void help(void)
     mprintf(LOGG_INFO, "    --max-embeddedpe=#n                  Maximum size file to check for embedded PE.\n");
     mprintf(LOGG_INFO, "    --max-htmlnormalize=#n               Maximum size of HTML file to normalize.\n");
     mprintf(LOGG_INFO, "    --max-htmlnotags=#n                  Maximum size of normalized HTML file to scan.\n");
+    mprintf(LOGG_INFO, "    --max-rosetta-image-memory=#n        Memory budget to decode and hash one Rosetta image (0 = decoder limit).\n");
     mprintf(LOGG_INFO, "    --max-scriptnormalize=#n             Maximum size of script file to normalize.\n");
     mprintf(LOGG_INFO, "    --max-ziptypercg=#n                  Maximum size zip to type reanalyze.\n");
     mprintf(LOGG_INFO, "    --max-partitions=#n                  Maximum number of partitions in disk image to be scanned.\n");

@@ -3,8 +3,8 @@
 Build the fork with `-DENABLE_ROSETTA_IMAGE_HASH=ON` and Rust 1.95 or newer.
 The pinned decoder does not support native Windows builds because it cannot
 parse the Windows mozjpeg include path list.
-The version 1 signature profile uses Rosetta Squint 1.1.2, its 1.1.2 file
-decoder, and its 1.0.1 hashing library. Generate a reference hash with
+The version 1 signature profile uses Rosetta Squint 1.2.0, its 1.2.0 file
+decoder, and its 1.0.2 hashing library. Generate a reference hash with
 `sigtool --rosetta-img --rosetta-algorithm=phash image.png` or the equivalent
 standalone Rosetta Squint profile. `sigtool --rosetta-img image.png` defaults
 to pHash.
@@ -42,6 +42,39 @@ detections. Use `--scan-rosetta-image-fuzzy-hash=no` or
 `ScanRosettaImageFuzzyHash no` to disable Rosetta detections. The general image
 scan switch controls both. Rosetta decoding runs only when the loaded database
 contains a Rosetta signature and the image's format is recognized.
+
+## Resource limits
+
+Decoding an image costs memory in proportion to its pixel count, not its file
+size: a 33 KB PNG can declare 268 megapixels. `MaxRosettaImageMemory` in
+`clamd.conf`, or `--max-rosetta-image-memory` for `clamscan`, sets a memory
+budget for one image, on top of the file itself. The default is 192M, which
+covers a 12-megapixel photograph such as 4032x3024 in every format.
+
+ClamAV converts the budget to a pixel limit and checks it against the
+dimensions in the image header before any pixel buffer is allocated. It
+allows 7 bytes per pixel for JPEG, PNG, GIF, TIFF, BMP and WebP, where the
+measured peak is 3 to 6, and 14 bytes per pixel for HEIC, where it is about 12.
+
+| Budget | Largest image | Largest HEIC image |
+| --- | --- | --- |
+| 50M | 7.4 megapixels | 3.7 megapixels |
+| 100M | 14.9 megapixels | 7.4 megapixels |
+| 192M | 28.7 megapixels | 14.3 megapixels |
+| 0 | 268 megapixels, the decoder's own limit, about 1 GB | the same |
+
+An image over the limit is not hashed, so Rosetta signatures cannot match it.
+The rest of the scan is unaffected, and a debug message records the reason.
+Raise the budget if your rules target larger images.
+
+HEIC is decoded inside a WebAssembly sandbox. The same budget sets a limit on
+the work that sandbox may do, 3,000 fuel units per allowed pixel, so a crafted
+file cannot keep it running for long. The sandbox's code is compiled when
+ClamAV is built, so loading it costs about 8 MB once per process. The sandbox
+has a memory ceiling of 1 GiB that the budget does not lower.
+
+`sigtool --rosetta-img` does not apply the budget. Check that a reference
+image fits the scan-time limit, or the signature will never match it.
 
 Keep Rosetta signatures in a separate database file for installations with mixed
 builds. A build without Rosetta support rejects databases containing

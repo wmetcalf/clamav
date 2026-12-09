@@ -24,7 +24,6 @@ use std::{
     collections::HashMap,
     convert::{TryFrom, TryInto},
     ffi::CStr,
-    mem::ManuallyDrop,
     os::raw::c_char,
     panic, slice,
 };
@@ -54,6 +53,13 @@ pub enum Error {
 
     #[error("Invalid hash: {0}")]
     FormatHashBytes(String),
+
+    #[error("This build does not support Rosetta Squint image hashes")]
+    RosettaUnavailable,
+
+    #[cfg(feature = "rosetta-image-hash")]
+    #[error("Failed to calculate Rosetta Squint image hash: {0}")]
+    RosettaImageLoad(rosetta_squint::RosettaError),
 
     #[error("Failed to load image: {0}")]
     ImageLoad(image::ImageError),
@@ -108,9 +114,56 @@ impl std::fmt::Display for FuzzyHash {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RosettaAlgorithm {
+    PHash,
+    DHash,
+    ColorHash,
+    AHash,
+}
+
+impl RosettaAlgorithm {
+    const ALL: [Self; 4] = [Self::PHash, Self::DHash, Self::ColorHash, Self::AHash];
+
+    fn from_keyword(keyword: &str) -> Option<Self> {
+        match keyword {
+            "r_phash" | "fuzzy_img_rosetta_v1" => Some(Self::PHash),
+            "r_dhash" => Some(Self::DHash),
+            "r_chash" => Some(Self::ColorHash),
+            "r_ahash" => Some(Self::AHash),
+            _ => None,
+        }
+    }
+
+    fn flag(self) -> u8 {
+        1 << self as u8
+    }
+
+    fn byte_len(self) -> usize {
+        match self {
+            Self::ColorHash => 7,
+            _ => 8,
+        }
+    }
+
+    fn parse_hash(self, value: &str) -> Result<[u8; 8], Error> {
+        let byte_len = self.byte_len();
+        if value.len() != byte_len * 2 {
+            return Err(Error::InvalidHashLength("Rosetta image", byte_len * 2));
+        }
+        let mut hash = [0; 8];
+        hex::decode_to_slice(value, &mut hash[..byte_len])
+            .map_err(|_| Error::FormatHashBytes(value.into()))?;
+        Ok(hash)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct FuzzyHashMap {
     hashmap: HashMap<FuzzyHash, Vec<FuzzyHashMeta>>,
+    rosetta_algorithms: u8,
+    rosetta_exact: HashMap<(u8, u64), Vec<FuzzyHashMeta>>,
+    rosetta_near: HashMap<(u8, u64), Vec<(u32, FuzzyHashMeta)>>,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -151,7 +204,7 @@ pub unsafe extern "C" fn _fuzzy_hash_check(
 ) -> bool {
     let hash_bytes = image_fuzzy_hash.hash;
 
-    let hashmap = ManuallyDrop::new(Box::from_raw(fuzzy_hashmap as *mut FuzzyHashMap));
+    let hashmap = &*(fuzzy_hashmap as *const FuzzyHashMap);
 
     debug!(
         "Checking image fuzzy hash '{}' for signature match",
@@ -165,6 +218,82 @@ pub unsafe extern "C" fn _fuzzy_hash_check(
     }
 
     true
+}
+
+/// The algorithms with loaded Rosetta Squint subsignatures, as a bit mask.
+///
+/// # Safety
+/// A non-NULL map must point to an initialized FuzzyHashMap.
+#[no_mangle]
+pub unsafe extern "C" fn fuzzy_hashmap_rosetta_algorithms(
+    fuzzy_hashmap: sys::fuzzyhashmap_t,
+) -> u8 {
+    (fuzzy_hashmap as *const FuzzyHashMap)
+        .as_ref()
+        .map_or(0, |map| map.rosetta_algorithms)
+}
+
+/// Record the matching Rosetta Squint logical subsignatures.
+///
+/// # Safety
+/// The map and match data must be valid. hashes must contain four digests.
+#[no_mangle]
+pub unsafe extern "C" fn fuzzy_hash_check_rosetta(
+    fuzzy_hashmap: sys::fuzzyhashmap_t,
+    mdata: *mut sys::cli_ac_data,
+    algorithms: u8,
+    hashes: *const sys::image_fuzzy_hash_t,
+) {
+    let map = &*(fuzzy_hashmap as *const FuzzyHashMap);
+    let digests = slice::from_raw_parts(hashes, RosettaAlgorithm::ALL.len());
+    let mut values = [0; 4];
+    for algorithm in RosettaAlgorithm::ALL {
+        let flag = algorithm.flag();
+        if algorithms & map.rosetta_algorithms & flag == 0 {
+            continue;
+        }
+        let index = algorithm as usize;
+        let value = u64::from_be_bytes(digests[index].hash);
+        values[index] = value;
+        if let Some(matches) = map.rosetta_exact.get(&(index as u8, value)) {
+            for meta in matches {
+                sys::lsig_increment_subsig_match(mdata, meta.lsigid, meta.subsigid);
+            }
+        }
+    }
+    for (&(index, expected), signatures) in &map.rosetta_near {
+        if algorithms & (1 << index) == 0 {
+            continue;
+        }
+        let distance = (expected ^ values[index as usize]).count_ones();
+        for (threshold, meta) in signatures {
+            if distance <= *threshold {
+                sys::lsig_increment_subsig_match(mdata, meta.lsigid, meta.subsigid);
+            }
+        }
+    }
+}
+
+/// Recognize candidate files from the first 12 bytes, or the entire file if shorter.
+///
+/// # Safety
+/// A non-NULL prefix must be readable for prefix_len bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fuzzy_hash_detect_rosetta_image(
+    prefix: *const u8,
+    prefix_len: usize,
+) -> bool {
+    #[cfg(feature = "rosetta-image-hash")]
+    {
+        !prefix.is_null()
+            && rosetta_squint_decode::detect_format(slice::from_raw_parts(prefix, prefix_len))
+                .is_some()
+    }
+    #[cfg(not(feature = "rosetta-image-hash"))]
+    {
+        let _ = (prefix, prefix_len);
+        false
+    }
 }
 
 /// C interface for FuzzyHashMap::load_subsignature().
@@ -183,7 +312,7 @@ pub unsafe extern "C" fn _fuzzy_hash_load_subsignature(
 ) -> bool {
     let hexsig = validate_str_param!(hexsig, err = err);
 
-    let mut hashmap = ManuallyDrop::new(Box::from_raw(fuzzy_hashmap as *mut FuzzyHashMap));
+    let hashmap = &mut *(fuzzy_hashmap as *mut FuzzyHashMap);
 
     rrf_call!(
         err = err,
@@ -205,6 +334,108 @@ pub unsafe extern "C" fn _fuzzy_hash_calculate_image(
     hash_out_len: usize,
     err: *mut *mut FFIError,
 ) -> bool {
+    calculate_image_ffi(
+        file_bytes,
+        file_size,
+        hash_out,
+        hash_out_len,
+        err,
+        fuzzy_hash_calculate_image,
+    )
+}
+
+/// Resolve a sigtool algorithm name to its Rosetta mask. NULL defaults to pHash.
+///
+/// # Safety
+/// A non-NULL name must be a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn fuzzy_hash_rosetta_algorithm(name: *const c_char) -> u8 {
+    if name.is_null() {
+        return RosettaAlgorithm::PHash.flag();
+    }
+    match CStr::from_ptr(name).to_bytes() {
+        b"phash" => RosettaAlgorithm::PHash.flag(),
+        b"dhash" => RosettaAlgorithm::DHash.flag(),
+        b"chash" => RosettaAlgorithm::ColorHash.flag(),
+        b"ahash" => RosettaAlgorithm::AHash.flag(),
+        _ => 0,
+    }
+}
+
+/// Calculate the selected canonical Rosetta Squint v1 digests from one decode.
+///
+/// # Safety
+/// file_bytes must be readable for file_size bytes. hash_out must hold four digests.
+#[no_mangle]
+pub unsafe extern "C" fn fuzzy_hash_calculate_rosetta_images(
+    file_bytes: *const u8,
+    file_size: usize,
+    algorithms: u8,
+    hash_out: *mut sys::image_fuzzy_hash_t,
+    err: *mut *mut FFIError,
+) -> bool {
+    if file_bytes.is_null() {
+        return ffi_error!(err = err, Error::NullParam("file_bytes"));
+    }
+    if hash_out.is_null() {
+        return ffi_error!(err = err, Error::NullParam("hash_out"));
+    }
+    if algorithms == 0 || algorithms & !0x0f != 0 {
+        return ffi_error!(
+            err = err,
+            Error::InvalidParameter("Rosetta algorithm mask".into())
+        );
+    }
+
+    let buffer = slice::from_raw_parts(file_bytes, file_size);
+    let hashes = match calculate_rosetta_images(buffer, algorithms) {
+        Ok(hashes) => hashes,
+        Err(error) => return ffi_error!(err = err, error),
+    };
+    for (index, hash) in hashes.into_iter().enumerate() {
+        hash_out.add(index).write(sys::image_fuzzy_hash_t { hash });
+    }
+    true
+}
+
+fn calculate_rosetta_images(buffer: &[u8], algorithms: u8) -> Result<[[u8; 8]; 4], Error> {
+    #[cfg(feature = "rosetta-image-hash")]
+    {
+        panic::catch_unwind(|| {
+            let image = rosetta_squint::decode_to_image(buffer).map_err(Error::RosettaImageLoad)?;
+            let mut hashes = [[0; 8]; 4];
+            for algorithm in RosettaAlgorithm::ALL {
+                if algorithms & algorithm.flag() == 0 {
+                    continue;
+                }
+                let hash = match algorithm {
+                    RosettaAlgorithm::PHash => rosetta_squint_hash::phash(&image, 8),
+                    RosettaAlgorithm::DHash => rosetta_squint_hash::dhash(&image, 8),
+                    RosettaAlgorithm::ColorHash => rosetta_squint_hash::colorhash(&image, 4),
+                    RosettaAlgorithm::AHash => rosetta_squint_hash::average_hash(&image, 8),
+                }
+                .map_err(|err| Error::RosettaImageLoad(err.into()))?;
+                hashes[algorithm as usize] = algorithm.parse_hash(&hash.to_hex())?;
+            }
+            Ok(hashes)
+        })
+        .map_err(|_| Error::ImageLoadPanic())?
+    }
+    #[cfg(not(feature = "rosetta-image-hash"))]
+    {
+        let _ = (buffer, algorithms);
+        Err(Error::RosettaUnavailable)
+    }
+}
+
+unsafe fn calculate_image_ffi<H: AsRef<[u8]>>(
+    file_bytes: *const u8,
+    file_size: usize,
+    hash_out: *mut u8,
+    hash_out_len: usize,
+    err: *mut *mut FFIError,
+    hash_image: fn(&[u8]) -> Result<H, Error>,
+) -> bool {
     if hash_out.is_null() {
         return ffi_error!(err = err, Error::NullParam("hash_out"));
     }
@@ -215,11 +446,12 @@ pub unsafe extern "C" fn _fuzzy_hash_calculate_image(
         slice::from_raw_parts(file_bytes, file_size)
     };
 
-    let hash_result = fuzzy_hash_calculate_image(buffer);
+    let hash_result = hash_image(buffer);
     let hash_bytes = match hash_result {
         Ok(hash) => hash,
         Err(error) => return ffi_error!(err = err, error),
     };
+    let hash_bytes = hash_bytes.as_ref();
 
     if hash_out_len < hash_bytes.len() {
         return ffi_error!(
@@ -281,7 +513,38 @@ impl FuzzyHashMap {
             None => 0,
         };
 
-        // TODO: Support non-zero distance
+        if let Some(selected) = RosettaAlgorithm::from_keyword(algorithm) {
+            if !cfg!(feature = "rosetta-image-hash") {
+                return Err(Error::RosettaUnavailable);
+            }
+            if hexsig_split.next().is_some() {
+                return Err(Error::Format);
+            }
+            if distance as usize > selected.byte_len() * 8 {
+                return Err(Error::InvalidHammingDistance(distance));
+            }
+
+            let value = u64::from_be_bytes(selected.parse_hash(hash)?);
+            let hash = (selected as u8, value);
+            self.rosetta_algorithms |= selected.flag();
+            let meta = FuzzyHashMeta {
+                lsigid: lsig_id,
+                subsigid: subsig_id,
+                #[cfg(feature = "not_ready")]
+                hamming_distance: distance,
+            };
+
+            if distance == 0 {
+                self.rosetta_exact.entry(hash).or_default().push(meta);
+            } else {
+                self.rosetta_near
+                    .entry(hash)
+                    .or_default()
+                    .push((distance, meta));
+            }
+            return Ok(());
+        }
+
         if distance != 0 {
             error!(
             "Non-zero hamming distances for image fuzzy hashes are not supported in this version."

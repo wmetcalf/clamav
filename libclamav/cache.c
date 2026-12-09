@@ -117,6 +117,25 @@ static inline void cacheset_destroy(struct cache_set *cs, mpool_t *mempool)
     cs->data = NULL;
 }
 
+/* The first two words carry the existing digest key. The third distinguishes
+ * clean scans made with different image matching options on the same engine. */
+static inline void make_cache_key(int64_t key[4], const uint8_t *sha2_256, unsigned int image_profile)
+{
+    memcpy(key, sha2_256, 2 * sizeof(*key));
+    key[2] = image_profile;
+    key[3] = 0;
+}
+
+static inline unsigned int cache_image_profile(const cli_ctx *ctx)
+{
+    if (!ctx->engine->rosetta_fuzzy_hash_algorithms || !SCAN_PARSE_IMAGE) {
+        return 0;
+    }
+
+    return (SCAN_PARSE_IMAGE_FUZZY_HASH ? 1u : 0u) |
+           (SCAN_PARSE_ROSETTA_IMAGE_FUZZY_HASH ? 2u : 0u);
+}
+
 /* The left/right chooser for the splay tree */
 static inline int cmp(int64_t *a, ssize_t sa, int64_t *b, ssize_t sb)
 {
@@ -126,6 +145,8 @@ static inline int cmp(int64_t *a, ssize_t sa, int64_t *b, ssize_t sb)
     if (a[0] > b[0]) return 1;
     if (sa < sb) return -1;
     if (sa > sb) return 1;
+    if (a[2] < b[2]) return -1;
+    if (a[2] > b[2]) return 1;
     return 0;
 }
 
@@ -325,11 +346,11 @@ static int splay(int64_t *sha2_256, size_t len, struct cache_set *cs)
 }
 
 /* Looks up an hash in the tree and maintains the replacement chain */
-static inline int cacheset_lookup(struct cache_set *cs, uint8_t *sha2_256, size_t size, uint32_t recursion_level)
+static inline int cacheset_lookup(struct cache_set *cs, uint8_t *sha2_256, size_t size, uint32_t recursion_level, unsigned int image_profile)
 {
     int64_t hash[4];
 
-    memcpy(hash, sha2_256, 32);
+    make_cache_key(hash, sha2_256, image_profile);
     if (splay(hash, size, cs)) {
         struct node *o = cs->root->prev, *p = cs->root, *q = cs->root->next;
 #ifdef PRINT_CHAINS
@@ -367,12 +388,12 @@ static inline int cacheset_lookup(struct cache_set *cs, uint8_t *sha2_256, size_
 /* If the hash is present nothing happens.
    Otherwise a new node is created for the hash picking one from the begin of the chain.
    Used nodes are moved to the end of the chain */
-static inline const char *cacheset_add(struct cache_set *cs, uint8_t *sha2_256, size_t size, uint32_t recursion_level)
+static inline const char *cacheset_add(struct cache_set *cs, uint8_t *sha2_256, size_t size, uint32_t recursion_level, unsigned int image_profile)
 {
     struct node *newnode;
     int64_t hash[4];
 
-    memcpy(hash, sha2_256, 32);
+    make_cache_key(hash, sha2_256, image_profile);
     if (splay(hash, size, cs)) {
         if (cs->root->minrec > recursion_level)
             cs->root->minrec = recursion_level;
@@ -441,6 +462,7 @@ static inline const char *cacheset_add(struct cache_set *cs, uint8_t *sha2_256, 
     }
     newnode->digest[0] = hash[0];
     newnode->digest[1] = hash[1];
+    newnode->digest[2] = hash[2];
     newnode->up        = NULL;
     newnode->size      = size;
     newnode->minrec    = recursion_level;
@@ -457,13 +479,13 @@ static inline const char *cacheset_add(struct cache_set *cs, uint8_t *sha2_256, 
 /* If the hash is not present nothing happens other than splaying the tree.
    Otherwise the identified node is removed from the tree and then placed back at
    the front of the chain. */
-static inline void cacheset_remove(struct cache_set *cs, uint8_t *sha2_256, size_t size)
+static inline void cacheset_remove(struct cache_set *cs, uint8_t *sha2_256, size_t size, unsigned int image_profile)
 {
     struct node *targetnode;
     struct node *reattachnode;
     int64_t hash[4];
 
-    memcpy(hash, sha2_256, 32);
+    make_cache_key(hash, sha2_256, image_profile);
     if (splay(hash, size, cs) != 1) {
         cli_dbgmsg("cacheset_remove: node not found in tree\n");
         return; /* No op */
@@ -529,7 +551,7 @@ static inline void cacheset_remove(struct cache_set *cs, uint8_t *sha2_256, size
 }
 
 /* Looks up an hash in the proper tree */
-static cl_error_t cache_lookup_hash(uint8_t *sha2_256, size_t len, struct CACHE *cache, uint32_t recursion_level)
+static cl_error_t cache_lookup_hash(uint8_t *sha2_256, size_t len, struct CACHE *cache, uint32_t recursion_level, unsigned int image_profile)
 {
     cl_error_t ret   = CL_ERROR;
     unsigned int key = 0;
@@ -553,7 +575,7 @@ static cl_error_t cache_lookup_hash(uint8_t *sha2_256, size_t len, struct CACHE 
     }
 #endif
 
-    ret = (cacheset_lookup(&c->cacheset, sha2_256, len, recursion_level)) ? CL_CLEAN : CL_VIRUS;
+    ret = (cacheset_lookup(&c->cacheset, sha2_256, len, recursion_level, image_profile)) ? CL_CLEAN : CL_VIRUS;
 
 #ifdef CL_THREAD_SAFE
     pthread_mutex_unlock(&c->mutex);
@@ -713,7 +735,7 @@ void clean_cache_add(cli_ctx *ctx)
     }
 #endif
 
-    errmsg = cacheset_add(&c->cacheset, sha2_256, size, level);
+    errmsg = cacheset_add(&c->cacheset, sha2_256, size, level, cache_image_profile(ctx));
 
 #ifdef CL_THREAD_SAFE
     pthread_mutex_unlock(&c->mutex);
@@ -736,7 +758,7 @@ done:
 
 void clean_cache_remove(uint8_t *sha2_256, size_t size, const struct cl_engine *engine)
 {
-    unsigned int key = 0;
+    unsigned int key = 0, profile, profiles;
     struct CACHE *c;
 
     if (!engine || !engine->cache)
@@ -762,7 +784,10 @@ void clean_cache_remove(uint8_t *sha2_256, size_t size, const struct cl_engine *
     }
 #endif
 
-    cacheset_remove(&c->cacheset, sha2_256, size);
+    profiles = engine->rosetta_fuzzy_hash_algorithms ? 4u : 1u;
+    for (profile = 0; profile < profiles; profile++) {
+        cacheset_remove(&c->cacheset, sha2_256, size, profile);
+    }
 
 #ifdef CL_THREAD_SAFE
     pthread_mutex_unlock(&c->mutex);
@@ -817,7 +842,7 @@ cl_error_t clean_cache_check(cli_ctx *ctx)
     }
     size = ctx->fmap->len;
 
-    status = cache_lookup_hash(sha2_256, size, ctx->engine->cache, ctx->recursion_level);
+    status = cache_lookup_hash(sha2_256, size, ctx->engine->cache, ctx->recursion_level, cache_image_profile(ctx));
     cli_dbgmsg("clean_cache_check: "
                "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x is %s\n",
                sha2_256[0], sha2_256[1], sha2_256[2], sha2_256[3], sha2_256[4], sha2_256[5], sha2_256[6], sha2_256[7],

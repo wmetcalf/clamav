@@ -15,11 +15,22 @@ if(NOT MSVC)
 endif()
 list(APPEND ENVIRONMENT "OPENSSL_LIB_DIR=${OPENSSL_LIB_DIR}")
 
+if(ENABLE_ROSETTA_IMAGE_HASH)
+    if(CMAKE_HOST_WIN32)
+        message(FATAL_ERROR "Rosetta Squint image hashing requires a decoder release that handles Windows mozjpeg include paths")
+    endif()
+    if(rustc_VERSION VERSION_LESS "1.95")
+        message(FATAL_ERROR "Rosetta Squint image hashing requires Rust 1.95 or newer")
+    endif()
+    set(ROSETTA_IMAGE_HASH_FEATURE "rosetta-image-hash")
+endif()
+
 # libclamav rust static library
 add_rust_library(TARGET clamav_rust
     SOURCE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     BINARY_DIRECTORY "${CMAKE_BINARY_DIR}"
     ENVIRONMENT "${ENVIRONMENT}"
+    FEATURES ${ROSETTA_IMAGE_HASH_FEATURE}
     INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:ClamAV::libclamav,INCLUDE_DIRECTORIES>"
     # Tests cannot be pre-compiled here, because there are circular dependencies
     # between libclamav_rust and libclamav to include calls like `cli_getdsig()`

@@ -578,6 +578,13 @@ If you turn off this option, then some files may no longer be detected.
 .br
 Default: yes
 .TP
+\fBScanRosettaImageFuzzyHash BOOL\fR
+Match Rosetta Squint image signatures when the build supports them and the database contains them.
+.br
+Requires ScanImage and is independent of ScanImageFuzzyHash.
+.br
+Default: yes
+.TP
 \fBAlertBrokenExecutables BOOL\fR
 Alert on broken executable files (PE & ELF).
 .br

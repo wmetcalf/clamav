@@ -1,10 +1,11 @@
 # Rosetta Squint image signatures
 
-Build the fork with `-DENABLE_ROSETTA_IMAGE_HASH=ON` and Rust 1.95 or newer.
+Build the fork with `-DENABLE_ROSETTA_IMAGE_HASH=ON`. The Rosetta Squint
+Rust dependencies require Rust 1.88 or newer.
 The pinned decoder does not support native Windows builds because it cannot
 parse the Windows mozjpeg include path list.
-The version 1 signature profile uses Rosetta Squint 1.1.2, its 1.1.2 file
-decoder, and its 1.0.1 hashing library. Generate a reference hash with
+The version 1 signature profile uses Rosetta Squint 1.3.1, its 1.3.1 file
+decoder, and its 1.0.3 hashing library. Generate a reference hash with
 `sigtool --rosetta-img --rosetta-algorithm=phash image.png` or the equivalent
 standalone Rosetta Squint profile. `sigtool --rosetta-img image.png` defaults
 to pHash.

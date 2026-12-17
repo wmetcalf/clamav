@@ -116,6 +116,12 @@ candidate lists. The matcher uses up to 4 MiB of lookup tables per target.
 `CLAMAV_LITERAL_GUARD_GROUP_CAP_BYTES` can lower the cap, and a cap of `0`
 disables the tables. Both modes use the same signature verifier.
 
+Build the optional PE Daachorse matcher with `-D ENABLE_PE_DAACHORSE=ON`.
+Select it with `CLAMAV_PE_DAACHORSE=1` before loading the signature
+database. It handles the prefiltered PE target with standard two- and
+three-byte trie keys. The trie remains the default. Boyer–Moore, prefiltering,
+and native signature verification also run with Daachorse enabled.
+
 libclamav requires these library dependencies:
 
 - `libbz2` / `bzip2`

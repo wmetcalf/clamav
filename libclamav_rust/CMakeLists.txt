@@ -16,10 +16,14 @@ endif()
 list(APPEND ENVIRONMENT "OPENSSL_LIB_DIR=${OPENSSL_LIB_DIR}")
 
 # libclamav rust static library
+if(ENABLE_PE_DAACHORSE)
+    set(CLAMAV_RUST_FEATURES pe-daachorse)
+endif()
 add_rust_library(TARGET clamav_rust
     SOURCE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     BINARY_DIRECTORY "${CMAKE_BINARY_DIR}"
     ENVIRONMENT "${ENVIRONMENT}"
+    FEATURES ${CLAMAV_RUST_FEATURES}
     INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:ClamAV::libclamav,INCLUDE_DIRECTORIES>"
     # Tests cannot be pre-compiled here, because there are circular dependencies
     # between libclamav_rust and libclamav to include calls like `cli_getdsig()`

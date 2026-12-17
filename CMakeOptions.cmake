@@ -114,6 +114,8 @@ option(ENABLE_SHARED_LIB
     "Build libclamav and/or libfreshclam shared libraries."
     ON)
 
+option(ENABLE_PE_DAACHORSE "Build the opt-in Daachorse PE literal matcher." OFF)
+
 option(ENABLE_UNRAR
     "Build & install libclamunrar."
     ${ENABLE_UNRAR_DEFAULT})

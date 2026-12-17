@@ -24,6 +24,8 @@
 /* thread safe */
 #cmakedefine CL_THREAD_SAFE 1
 
+#cmakedefine ENABLE_PE_DAACHORSE 1
+
 /* curses header location */
 #cmakedefine CURSES_INCLUDE @CURSES_INCLUDE@
 

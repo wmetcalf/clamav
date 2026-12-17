@@ -35,5 +35,7 @@ pub mod fmap;
 pub mod fuzzy_hash;
 pub mod logging;
 pub mod onenote;
+#[cfg(feature = "pe-daachorse")]
+mod pe_daachorse;
 pub mod scanners;
 pub mod util;

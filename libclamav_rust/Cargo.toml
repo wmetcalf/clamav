@@ -32,9 +32,11 @@ openssl = "0.10.70"
 glob = "0.3.1"
 indexmap = "2.10.0"
 ruzstd = "0.8.3"
+daachorse = { version = "=5.1.0", optional = true }
 
 [features]
 not_ready = []
+pe-daachorse = ["dep:daachorse"]
 
 [lib]
 crate-type = ["staticlib"]

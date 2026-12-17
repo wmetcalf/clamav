@@ -71,6 +71,10 @@ void cli_matcher_extra_release(struct cli_matcher *root)
 {
     if (!root->extra || root->trans_array || root->extra->literal_guard_groups)
         return;
+#ifdef ENABLE_PE_DAACHORSE
+    if (root->extra->pe_daachorse)
+        return;
+#endif
     free(root->extra);
     root->extra = NULL;
 }

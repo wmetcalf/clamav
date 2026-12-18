@@ -63,7 +63,7 @@ class Mapping(unittest.TestCase):
     def test_william(self):
         e = envelope('williamtells')
         fields = dict(schema='wtqrk.scan/1', budget_exhausted=False, detections_truncated=False,
-                      payloads_truncated=False, payloads=['qr'])
+                      payloads_truncated=False, detection_count=1, payloads=['qr'])
         e.update(warnings=[], artifacts=[], payload=dict(type='record', fields=fields))
         self.assertEqual(self.analyze(e), ([2], [(2, b'qr')], []))
         fields['budget_exhausted'] = True
@@ -81,7 +81,7 @@ class Mapping(unittest.TestCase):
 
     def test_ingress(self):
         api = b.Blastbox('http://127.0.0.1:8000', 'fixture')
-        with patch.object(api, 'call', side_effect=[b'{"job_id":"a"}', b'{"status":"done"}',
+        with patch.object(api, 'call', side_effect=[b'{"job_id":"a"}', b'{"status":"done","job_id":"a","engine":"titanarum"}',
                                                    json.dumps(envelope()), CHILD]) as call:
             e, fetch = api.submit('titanarum', INPUT, time.monotonic()+1)
             self.assertEqual(e, envelope())
@@ -89,6 +89,30 @@ class Mapping(unittest.TestCase):
             self.assertEqual([args.args[0] for args in call.call_args_list],
                              ['', '/a?wait=0.25', '/a/metadata', '/a/artifacts/file'])
             self.assertIn(INPUT, call.call_args_list[0].kwargs['body'])
+
+    def test_wrong_job_or_network(self):
+        api = b.Blastbox('http://127.0.0.1:8000', 'fixture')
+        for key, value in [('job_id', 'other'), ('engine', 'clamav'), ('net_policy', 'live')]:
+            state = dict(job_id='a', engine='titanarum', status='done')
+            state[key] = value
+            with patch.object(api, 'call', side_effect=[b'{"job_id":"a"}', json.dumps(state)]) as call:
+                self.assertRaises(ValueError, api.submit, 'titanarum', INPUT, time.monotonic()+1)
+                self.assertEqual(call.call_count, 2)
+
+    def test_missing_child_list_and_output_caps(self):
+        e = envelope()
+        del e['payload']['children']
+        self.assertRaises(KeyError, self.analyze, e)
+        for files, size in [(0, b.MAX), (8, 5)]:
+            self.assertRaises(ValueError, b.analyze, 'titanarum', INPUT, envelope(),
+                              Fake().submit('', INPUT, 0)[1], Rules(), files, size)
+
+    def test_split_pages_and_duplicate_alerts(self):
+        e = envelope()
+        e['payload']['children'] *= 2
+        hits, buffers, _ = self.analyze(e)
+        self.assertEqual(hits, [3, 1])
+        self.assertEqual(buffers[0], (1, b'test\ntest'))
 
     def test_real_rules_if_installed(self):
         try:

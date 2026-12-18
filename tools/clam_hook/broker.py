@@ -9,6 +9,7 @@ import secrets
 import signal
 import socket
 import struct
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -87,6 +88,8 @@ class Blastbox:
         path = '/' + jid
         while True:
             state = parse(self.call(path + '?wait=0.25', end))
+            require(state['job_id'] == jid and state['engine'] == engine)
+            require(state.get('net_policy') in (None, 'none'))
             if state['status'] == 'done':
                 break
             require(state['status'] in ('queued', 'running'))
@@ -105,6 +108,7 @@ def analyze(engine, data, envelope, fetch, rules, max_files, budget):
     require(engine in ENGINES and envelope['engine'] == engine and envelope['status'] == 'ok'
             and envelope['input_sha256'] == hexdigest)
     require(isinstance(envelope['artifacts'], list) and isinstance(envelope['warnings'], list))
+    require(0 <= max_files <= 8 and 0 <= budget <= MAX)
     hits, buffers, files = [], {}, []
     used = 0
 
@@ -145,6 +149,8 @@ def analyze(engine, data, envelope, fetch, rules, max_files, budget):
         require(fields['schema'] == 'wtqrk.scan/1' and
                 all(fields[k] is False for k in ('budget_exhausted', 'detections_truncated', 'payloads_truncated')))
         require(isinstance(fields['payloads'], list) and len(fields['payloads']) <= 256)
+        require(type(fields['detection_count']) is int and fields['detection_count'] >= 0)
+        require(bool(fields['payloads']) == (fields['detection_count'] > 0))
         for value in fields['payloads']:
             require(isinstance(value, str) and len(value) <= 4096)
             add('qr', value.encode())
@@ -170,7 +176,9 @@ def analyze(engine, data, envelope, fetch, rules, max_files, budget):
                 text = node['text']
                 require(isinstance(text, str) and node['char_count'] == len(text))
                 add('text', text.encode())
-            todo.extend(reversed(node.get('children', [])))
+            if kind in ('page', 'embedded_resource'):
+                require(isinstance(node['children'], list))
+                todo.extend(reversed(node['children']))
 
     ids = set()
     for item in envelope['artifacts']:
@@ -226,6 +234,8 @@ def handle(conn, backend, engine, rules):
         if time.monotonic() >= end:
             raise TimeoutError()
     except Exception as exc:
+        # Never log exception text, worker output, job tokens or document content.
+        print(f'analysis hook {engine} failed ({type(exc).__name__})', file=sys.stderr, flush=True)
         packet = REPLY.pack(prefix, 1 if isinstance(exc, TimeoutError) else 2, 0, 0, 0, 0)
     conn.sendall(packet)
 

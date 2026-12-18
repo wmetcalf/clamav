@@ -5603,9 +5603,10 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     if (ctx->analysis && !ctx->analysis->in_child && !ctx->analysis->failure &&
         type == CL_TYPE_PDF && SCAN_PARSE_PDF && (DCONF_DOC & DOC_CONF_PDF)) {
         ret = analyze_pdf_layer(ctx);
-        if (ret != CL_SUCCESS && ret != CL_VIRUS)
+        if (ret == CL_VIRUS || ret == CL_VERIFIED || ret == CL_BREAK)
+            status = ret;
+        else if (ret != CL_SUCCESS)
             ctx->analysis->failure = ret;
-        if (ret == CL_VIRUS) status = ret;
     }
 #endif
 

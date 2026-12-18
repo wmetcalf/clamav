@@ -202,6 +202,7 @@ typedef struct cli_ctx_tag {
     bool argon_owns_scan_scratch; /* Set by the top-level scan that frees the shared arena. */
     struct hs_scratch *argon_scan_scratch;
     uint64_t argon_scratch_groups;
+    struct analysis_budget *analysis; /* borrowed from scan_common, NULL when disabled */
 } cli_ctx;
 
 typedef struct {

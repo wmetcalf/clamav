@@ -410,6 +410,10 @@ set(LIBCLAMAV_SOURCES
 if(ENABLE_SHARED_LIB)
     # The clamav shared library.
     add_library( clamav SHARED )
+    if(ENABLE_ANALYSIS_HOOK)
+        target_sources(clamav PRIVATE analysis_hook.c analysis_hook.h)
+        target_compile_definitions(clamav PRIVATE HAVE_ANALYSIS_HOOK=1)
+    endif()
     if(ENABLE_ARGON_MATCHER)
         if(NOT ARGON_MATCH_INCLUDE OR NOT ARGON_MATCH_LIBRARY OR
                 NOT EXISTS "${ARGON_MATCH_INCLUDE}/argon_match.h" OR NOT EXISTS "${ARGON_MATCH_LIBRARY}")

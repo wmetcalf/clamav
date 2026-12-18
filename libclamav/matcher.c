@@ -983,6 +983,17 @@ static cl_error_t lsig_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_a
         }
     }
 
+#ifdef HAVE_ANALYSIS_HOOK
+    /* After all native expression and target checks, defer expensive work
+     * until the matcher has unwound. An action is never an alert itself. */
+    if (ac_lsig->tdb.external) {
+        if (ctx->analysis && ctx->recursion_stack &&
+            ctx->recursion_level < ctx->recursion_stack_size &&
+            ctx->recursion_stack[ctx->recursion_level].fmap == ctx->fmap)
+            ctx->recursion_stack[ctx->recursion_level].external_pending |= ac_lsig->tdb.external;
+        goto done;
+    }
+#endif
     if (!ac_lsig->bc_idx) {
         // Logical sig does not depend on bytecode match. Report the virus.
         status = cli_append_virus(ctx, ac_lsig->virname);

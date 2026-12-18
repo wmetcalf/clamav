@@ -87,7 +87,7 @@ static uint32_t get32(const uint8_t *p)
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
-int ah_exchange(int fd, const uint8_t *input, uint32_t length, unsigned depth,
+int ah_exchange(int fd, uint8_t action, const uint8_t *input, uint32_t length, unsigned depth,
                 unsigned files, uint32_t bytes, int64_t end, struct ah_result *out)
 {
     uint8_t req[AH_REQUEST] = {'B','B','H','1'}, hdr[AH_RESPONSE], hash[32];
@@ -96,6 +96,7 @@ int ah_exchange(int fd, const uint8_t *input, uint32_t length, unsigned depth,
     memset(out, 0, sizeof(*out));
     if (!length || length > AH_MAX_BYTES || depth > 255 || files > AH_MAX_ITEMS ||
         bytes > AH_MAX_BYTES) return AH_LIMIT;
+    if (action) req[3] = '2';
     if (RAND_bytes(req + 4, 16) != 1 || !SHA256(input, length, req + 20)) return AH_ERROR;
     int64_t now = ah_now();
     if (now < 0 || now >= end) return AH_TIMEOUT;
@@ -106,6 +107,7 @@ int ah_exchange(int fd, const uint8_t *input, uint32_t length, unsigned depth,
     req[59] = (uint8_t)(end - now);
     put32(req + 60, bytes);
     if ((rc = transfer(fd, req, NULL, sizeof(req), end)) ||
+        (action && (rc = transfer(fd, &action, NULL, 1, end))) ||
         (rc = transfer(fd, input, NULL, length, end))) return rc;
     if (shutdown(fd, SHUT_WR)) return AH_ERROR;
     if ((rc = transfer(fd, NULL, hdr, sizeof(hdr), end))) return rc;

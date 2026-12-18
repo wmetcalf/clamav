@@ -135,9 +135,9 @@ class NativeClient:
 #include <stdlib.h>
 #include <string.h>
 #include "analysis_hook.h"
-int run(int fd, const unsigned char *data, unsigned len, int timeout) {
+int run(int fd, const unsigned char *data, unsigned len, int timeout, int action) {
     struct ah_result out;
-    int rc = ah_exchange(fd, data, len, 0, 8, AH_MAX_BYTES, ah_now()+timeout, &out);
+    int rc = ah_exchange(fd, action, data, len, 0, 8, AH_MAX_BYTES, ah_now()+timeout, &out);
     if (!rc && (out.nhits != 2 || out.hits[0] != 3 || out.hits[1] != 1 ||
         out.nbuffers != 2 || out.buffers[0].kind != 1 || out.buffers[1].kind != 3 ||
         out.buffers[0].length != 4 || memcmp(out.buffers[0].data, "test", 4) ||
@@ -151,9 +151,9 @@ int run(int fd, const unsigned char *data, unsigned len, int timeout) {
         subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-shared','-fPIC','-I',str(LIB),
                         str(wrapper),str(LIB/'analysis_hook.c'),'-lcrypto','-o',str(so)],check=True)
         cls.lib = C.CDLL(str(so))
-        cls.lib.run.argtypes = (C.c_int, C.c_char_p, C.c_uint, C.c_int)
+        cls.lib.run.argtypes = (C.c_int, C.c_char_p, C.c_uint, C.c_int, C.c_int)
 
-    def exchange(self, serve, ms=500):
+    def exchange(self, serve, ms=500, action=0):
         left, right = socket.socketpair()
         with left:
             errors = []
@@ -165,7 +165,7 @@ int run(int fd, const unsigned char *data, unsigned len, int timeout) {
                         errors.append(exc)
             thread = threading.Thread(target=worker)
             thread.start()
-            rc = self.lib.run(left.fileno(), INPUT, len(INPUT), ms)
+            rc = self.lib.run(left.fileno(), INPUT, len(INPUT), ms, action)
             thread.join(1)
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [])

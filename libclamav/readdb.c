@@ -1820,10 +1820,22 @@ struct lsig_attrib {
 };
 
 /* TODO: rework this */
+#ifdef HAVE_ANALYSIS_HOOK
+#include "analysis_hook.h"
+static uint8_t external_action(const char *name)
+{
+    if (!strcmp(name, "titanarum")) return AH_TITAN;
+    if (!strcmp(name, "redtusk")) return AH_REDTUSK;
+    if (!strcmp(name, "williamtells")) return AH_WILLIAM;
+    if (!strcmp(name, "argon")) return AH_ARGON;
+    return 0;
+}
+#endif
+
 static int lsigattribs(char *attribs, struct cli_lsig_tdb *tdb)
 {
     // clang-format off
-#define ATTRIB_TOKENS   10
+#define ATTRIB_TOKENS   11
 #define EXPR_TOKEN_MAX  16
     struct lsig_attrib attrtab[] = {
         { "Target",             CLI_TDB_UINT,       (void **) &tdb->target          },
@@ -1868,6 +1880,16 @@ static int lsigattribs(char *attribs, struct cli_lsig_tdb *tdb)
         }
         *pt++ = 0;
 
+#ifdef HAVE_ANALYSIS_HOOK
+        if (!strcmp(tokens[i], "External")) {
+            if (tdb->external || !(tdb->external = external_action(pt))) {
+                cli_errmsg("lsigattribs: duplicate or unknown External action\n");
+                return -1;
+            }
+            have_newext = 1;
+            continue;
+        }
+#endif
         apt = NULL;
         for (j = 0; attrtab[j].name; j++) {
             if (!strcmp(attrtab[j].name, tokens[i])) {
@@ -2023,6 +2045,7 @@ static int lsigattribs(char *attribs, struct cli_lsig_tdb *tdb)
     }
 
     for (i = 0; i < tokens_count; i++) {
+        apt = NULL; /* External has no pooled storage or offset. */
         for (j = 0; attrtab[j].name; j++) {
             if (!strcmp(attrtab[j].name, tokens[i])) {
                 apt = &attrtab[j];
@@ -2232,6 +2255,11 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
     }
 
     tdb_initialized = true;
+    if (tdb.external && (bc_idx || tdb.handlertype)) {
+        cli_errmsg("External cannot be combined with bytecode or HandlerType\n");
+        status = CL_EMALFDB;
+        goto done;
+    }
 
     root = engine->root[tdb.target[0]];
 

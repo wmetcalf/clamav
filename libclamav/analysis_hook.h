@@ -11,6 +11,11 @@
 #define AH_REQUEST 64
 #define AH_RESPONSE 60
 
+/* BBH2 adds one action byte immediately after the BBH1 fixed header. */
+enum ah_action {
+    AH_TITAN = 1, AH_REDTUSK = 2, AH_WILLIAM = 4, AH_ARGON = 8, AH_PDF = 128
+};
+
 enum ah_status { AH_OK, AH_TIMEOUT, AH_ERROR, AH_LIMIT };
 struct ah_item {
     uint8_t kind;
@@ -27,6 +32,6 @@ struct ah_result {
 
 int64_t ah_now(void);
 int ah_connect(const char *path, int64_t end);
-int ah_exchange(int fd, const uint8_t *input, uint32_t length, unsigned depth,
+int ah_exchange(int fd, uint8_t action, const uint8_t *input, uint32_t length, unsigned depth,
                 unsigned files, uint32_t bytes, int64_t end, struct ah_result *out);
 #endif

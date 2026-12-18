@@ -42,9 +42,9 @@ static const uint8_t *fmap_need_off_once(fmap_t *m, size_t at, size_t n) {
     assert(!at && n == m->len);
     return input;
 }
-int ah_exchange(int fd, const uint8_t *p, uint32_t n, unsigned depth, unsigned files,
+int ah_exchange(int fd, uint8_t action, const uint8_t *p, uint32_t n, unsigned depth, unsigned files,
                 uint32_t bytes, int64_t end, struct ah_result *out) {
-    assert(fd >= 0 && p == input && n == 10 && depth == 1 && files == 8 && bytes == AH_MAX_BYTES && end == 760);
+    assert(action == AH_REDTUSK && fd >= 0 && p == input && n == 10 && depth == 1 && files == 8 && bytes == AH_MAX_BYTES && end == 760);
     out->nhits=2; out->hits[0]=1; out->hits[1]=3;
     out->nbuffers=1; out->buffers[0].kind=1; out->buffers[0].length=4;
     out->nfiles=1; out->files[0].kind=16; out->files[0].data=input; out->files[0].length=10;
@@ -88,7 +88,7 @@ int main(void) {
         fmap_t map={10};
         cli_ctx ctx={.analysis=&budget,.fmap=&map,.recursion_level=1,
                      .recursion_stack_size=4,.this_layer_metadata_json=&map};
-        assert(analyze_pdf_layer(&ctx)==expected[mode]);
+        assert(analyze_layer(&ctx, AH_REDTUSK)==expected[mode]);
         assert(!budget.in_child && budget.calls==1);
         assert(hits==((mode==2||mode==3)?0:mode==1?1:2));
         assert(buffers==((mode==2||mode==3)?0:1));

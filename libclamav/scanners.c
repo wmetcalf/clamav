@@ -4733,7 +4733,7 @@ struct analysis_budget {
     unsigned calls, files;
     uint32_t bytes;
     int64_t remaining, call_ms;
-    bool in_child;
+    bool in_child, pdf_fallback, argon_gate;
     cl_error_t failure;
 };
 
@@ -4751,7 +4751,7 @@ static int64_t analysis_ms(const char *key, unsigned fallback, unsigned max_ms)
     return value;
 }
 
-static cl_error_t analyze_pdf_layer(cli_ctx *ctx)
+static cl_error_t analyze_layer(cli_ctx *ctx, uint8_t action)
 {
     static const char *const alerts[] = {
         NULL, "Argon.PDF.CredentialLanguage.UNOFFICIAL",
@@ -4781,7 +4781,7 @@ static cl_error_t analyze_pdf_layer(cli_ctx *ctx)
     if (!input) return CL_EMAP;
     int fd = ah_connect(b->path, end);
     if (fd < 0) return ah_now() >= end ? CL_ETIMEOUT : CL_ERROR;
-    int rc = ah_exchange(fd, input, length, ctx->recursion_level, b->files, b->bytes, end, &result);
+    int rc = ah_exchange(fd, action, input, length, ctx->recursion_level, b->files, b->bytes, end, &result);
     close(fd);
     int64_t finished = ah_now();
     if (finished < start || finished >= end || rc == AH_TIMEOUT) {
@@ -5614,9 +5614,14 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     }
 
 #ifdef HAVE_ANALYSIS_HOOK
-    if (ctx->analysis && !ctx->analysis->in_child && !ctx->analysis->failure &&
-        type == CL_TYPE_PDF && SCAN_PARSE_PDF && (DCONF_DOC & DOC_CONF_PDF)) {
-        ret = analyze_pdf_layer(ctx);
+    if (ctx->analysis && !ctx->analysis->in_child && !ctx->analysis->failure) {
+        bool pdf = type == CL_TYPE_PDF && SCAN_PARSE_PDF && (DCONF_DOC & DOC_CONF_PDF);
+        uint8_t action = ctx->recursion_stack[ctx->recursion_level].external_pending;
+        if (pdf && ctx->analysis->argon_gate) action |= AH_ARGON;
+        if (!action && !(pdf && ctx->analysis->pdf_fallback)) goto done;
+        /* Only the explicit legacy PDF fallback sends an unqualified BBH1 request. */
+        if (action && type == CL_TYPE_PDF) action |= AH_PDF;
+        ret = analyze_layer(ctx, action);
         if (ret == CL_VIRUS || ret == CL_VERIFIED || ret == CL_BREAK)
             status = ret;
         else if (ret != CL_SUCCESS)
@@ -6083,7 +6088,15 @@ static cl_error_t scan_common(
     *verdict_out    = CL_VERDICT_NOTHING_FOUND;
     *last_alert_out = NULL;
 #ifdef HAVE_ANALYSIS_HOOK
-    if (ctx.analysis && (!budget.call_ms || !budget.remaining)) return CL_EARG;
+    if (ctx.analysis) {
+        const char *trigger = getenv("CLAMAV_ANALYSIS_TRIGGER");
+        if (!trigger) trigger = "rules";
+        budget.pdf_fallback = !strcmp(trigger, "pdf");
+        budget.argon_gate = !strcmp(trigger, "argon");
+        if (!budget.call_ms || !budget.remaining ||
+            (!budget.pdf_fallback && !budget.argon_gate && strcmp(trigger, "rules")))
+            return CL_EARG;
+    }
 #endif
 
     // If the caller provided a file type hint, we make a best effort to use it.

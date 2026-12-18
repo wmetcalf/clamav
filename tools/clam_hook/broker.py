@@ -1,4 +1,4 @@
-"""Local BBH1 PDF broker. Requires Linux and Argon Matrix's Python binding."""
+"""Local BBH1/BBH2 analysis broker. Requires Linux and Argon Matrix's Python binding."""
 import argparse
 import base64
 import hashlib
@@ -83,7 +83,7 @@ class HTTP:
             response = conn.getresponse()
             require(response.status == expected)
             require(response.length is None or response.length <= cap)
-            if response.status == 200 and content_type == 'application/pdf':
+            if response.status == 200 and content_type in ('application/pdf', 'application/octet-stream'):
                 require(response.headers.get_content_type() == 'application/json')
             data = bytearray()
             while not response.isclosed():
@@ -111,14 +111,15 @@ class Blastbox(HTTP):
     def call(self, path, end, cap=1 << 20, body=None, content_type=None):
         return self.request('/v1/jobs' + path, end, cap, body, content_type, 202 if body is not None else 200)
 
-    def submit(self, engine, data, end):
+    def submit(self, engine, data, end, *, pdf=True):
         require(engine in ENGINES)
         boundary = secrets.token_hex(24)
         fields = [('engine', engine), ('net_policy', 'none')]
         form = ''.join(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
                        for key, value in fields)
-        form += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="layer.pdf"\r\n'
-                 'Content-Type: application/pdf\r\n\r\n')
+        filename, mime = ('layer.pdf', 'application/pdf') if pdf else ('layer.bin', 'application/octet-stream')
+        form += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                 f'Content-Type: {mime}\r\n\r\n')
         body = form.encode() + data + f'\r\n--{boundary}--\r\n'.encode()
         job = parse(self.call('', end, body=body, content_type='multipart/form-data; boundary=' + boundary))
         jid = job['job_id']
@@ -139,17 +140,108 @@ class Blastbox(HTTP):
 
 class DirectAPI(HTTP):
     """Single synchronous POST of one selected layer to an operator-defined API."""
-    def submit(self, engine, data, end):
+    def submit(self, engine, data, end, *, pdf=True):
         require(engine in ENGINES)
         sha = digest(data).hex()
         headers = {'Accept': 'application/json', 'X-Analysis-Engine': engine,
                    'X-Input-SHA256': sha, 'X-Timeout-Ms': str(max(1, int(remaining(end) * 1000)))}
-        raw = self.request(self.url.path or '/', end, 12 << 20, data, 'application/pdf', 200, headers)
+        raw = self.request(self.url.path or '/', end, 12 << 20, data,
+                           'application/pdf' if pdf else 'application/octet-stream', 200, headers)
         reply = parse(raw)
         require(set(reply) == {'schema', 'engine', 'input_sha256', 'status', 'detections', 'buffers', 'files'})
         require(reply['schema'] == 'clam-analysis/1' and reply['status'] == 'ok'
                 and reply['engine'] == engine and reply['input_sha256'] == sha)
         return reply, None
+
+
+# A BBH2 action names a local capability. URLs and credentials stay operator-owned.
+TOOLS = {'titanarum': 1, 'redtusk': 2, 'williamtells': 4}
+ARGON = 8
+PDF = 128
+
+
+class RulePlan:
+    """Compile each enrich rule independently so one gate cannot satisfy another."""
+    def __init__(self, source, engine, compile_rules):
+        definitions = parse(source)
+        require(isinstance(definitions, list) and definitions)
+        ids = [r['id'] for r in definitions]
+        require(len(ids) == len(set(ids)) and set(ids) <= RULES.keys())
+        self.gates = []
+        ordinary = []
+        for rule in definitions:
+            if 'enrich' not in rule:
+                ordinary.append(rule)
+                continue
+            spec = rule['enrich']
+            require(set(spec) == {'when', 'tool', 'input', 'as', 'contract'})
+            require(spec['tool'] == engine and spec['input'] == 'payload' and spec['contract'] == 'bytes')
+            require(spec['as'] in BUFFERS and spec['when'] in rule['strings'])
+            require(rule['strings'][spec['when']].get('buffer') == 'payload')
+            compiled = compile_rules(json.dumps([rule]))
+            require(callable(getattr(compiled, 'scan_enriched_obj', None)))
+            self.gates.append((rule['id'], spec['as'], compiled))
+        self.ordinary = compile_rules(json.dumps(ordinary)) if ordinary else None
+
+    def scan_obj(self, value):
+        return self.ordinary.scan_obj(value) if self.ordinary else '[]'
+
+    def select(self, engine, data, action):
+        direct = action & 7
+        require(direct in (0, TOOLS[engine]))
+        require(action & 15 and not (action & ~143))
+        doc = {'payload': data}
+        pending = []
+        if action & ARGON:
+            require(self.gates)
+            for rid, name, compiled in self.gates:
+                out = compiled.scan_enriched_obj(doc)
+                require(parse(out.detections) == [])
+                requests = out.enrichments
+                if not requests:
+                    continue
+                require(len(requests) == 1)
+                req = requests[0]
+                require(req.tool == engine and req.rule_id == rid and req.as_buffer == name
+                        and req.contract == 'bytes' and req.input_path is None and req.input_bytes == data)
+                pending.append((rid, name, compiled))
+        if not direct and not pending:
+            return None
+        return Resume(self.ordinary, doc, pending)
+
+
+class Resume:
+    def __init__(self, ordinary, doc, pending):
+        self.ordinary = ordinary
+        self.doc = doc
+        self.pending = pending
+
+    def scan_obj(self, value):
+        matches = parse(self.ordinary.scan_obj(value)) if self.ordinary else []
+        require(isinstance(matches, list))
+        for rid, name, compiled in self.pending:
+            if name not in value:
+                continue
+            out = compiled.scan_enriched_obj(self.doc, {name: value[name]})
+            require(not out.enrichments)
+            found = parse(out.detections)
+            require(isinstance(found, list) and all(d['rule_id'] == rid for d in found))
+            matches.extend(found)
+        return json.dumps(matches)
+
+
+def dispatch(backend, engine, rules, data, end, count, budget, action):
+    if action is not None:
+        rules = rules.select(engine, data, action)
+        if rules is None:
+            return [], [], []
+    remaining(end)
+    if action is not None and not action & PDF:
+        envelope, fetch = backend.submit(engine, data, end, pdf=False)
+    else:
+        envelope, fetch = backend.submit(engine, data, end)
+    remaining(end)
+    return analyze(engine, data, envelope, fetch, rules, count, budget)
 
 
 def node_type(node):
@@ -300,18 +392,18 @@ def handle(conn, backend, engine, rules, *, watchdog=False):
     start = time.monotonic()
     conn.settimeout(min(backend.total, .75))
     prefix, size, depth, count, ms, budget = REQUEST.unpack(read_exact(conn, REQUEST.size))
-    require(prefix[:4] == b'BBH1' and 0 < size <= MAX and count <= 8 and budget <= MAX and 0 < ms <= 60000)
+    require(prefix[:4] in (b'BBH1', b'BBH2') and 0 < size <= MAX and count <= 8 and budget <= MAX and 0 < ms <= 60000)
     end = start + min(ms / 1000, backend.total)
     if watchdog:
         # Keep SIG_DFL so a wedged native matcher cannot retain a worker slot.
         signal.setitimer(signal.ITIMER_REAL, remaining(end) + .05)
     conn.settimeout(remaining(end))
     try:
+        action = read_exact(conn, 1)[0] if prefix[:4] == b'BBH2' else None
         data = read_exact(conn, size)
         require(not conn.recv(1) and digest(data) == prefix[20:])
         remaining(end)
-        envelope, fetch = backend.submit(engine, data, end)
-        packet = encode(prefix, *analyze(engine, data, envelope, fetch, rules, count, budget))
+        packet = encode(prefix, *dispatch(backend, engine, rules, data, end, count, budget, action))
         if time.monotonic() >= end:
             raise TimeoutError()
     except Exception as exc:
@@ -379,11 +471,7 @@ if __name__ == '__main__':
     token = os.environ['CLAMAV_ANALYSIS_API_KEY' if args.api_url else 'BLASTBOX_API_KEY']
     require(token and token.strip() == token)
     source = args.rules.read_text()
-    definitions = parse(source)
-    require(isinstance(definitions, list) and definitions)
-    ids = [r['id'] for r in definitions]
-    require(len(ids) == len(set(ids)) and set(ids) <= RULES.keys())
     limits = dict(connect_ms=args.connect_timeout_ms, read_ms=args.read_timeout_ms, total_ms=args.total_timeout_ms)
     backend = (DirectAPI(args.api_url, token, **limits) if args.api_url else
                Blastbox(args.endpoint, token, poll_ms=args.poll_wait_ms, **limits))
-    serve(args.socket, backend, args.engine, argon_matrix.RuleSet(source))
+    serve(args.socket, backend, args.engine, RulePlan(source, args.engine, argon_matrix.RuleSet))

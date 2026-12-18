@@ -1,0 +1,13 @@
+[
+  {
+    "id": "phish:credential_language",
+    "name": "Credential prompt in extracted PDF text",
+    "strings": {
+      "pdf": {"buffer": "payload", "content": "%PDF-"},
+      "verify": {"buffer": "text", "content": "verify your account", "nocase": true},
+      "pw": {"buffer": "text", "content": "password", "nocase": true}
+    },
+    "enrich": {"when": "pdf", "tool": "titanarum", "input": "payload", "as": "text", "contract": "bytes"},
+    "condition": "pdf and verify and pw"
+  }
+]

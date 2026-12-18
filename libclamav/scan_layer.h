@@ -38,6 +38,7 @@ typedef struct cli_scan_layer {
     uint32_t recursion_level;             /* The recursion level of this layer in the scan stack. */
     uint32_t recursion_level_buffer;      /* Which buffer layer in scan recursion. */
     uint32_t recursion_level_buffer_fmap; /* Which fmap layer in this buffer. */
+    uint8_t external_pending;             /* One bit per matched analysis action on this layer. */
     uint32_t attributes;                  /* layer attributes. */
     image_fuzzy_hash_t image_fuzzy_hash;  /* Used for image/graphics files to store a fuzzy hash. */
     bool calculated_image_fuzzy_hash;     /* Used for image/graphics files to store a fuzzy hash. */

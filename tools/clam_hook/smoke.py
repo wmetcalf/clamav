@@ -34,8 +34,11 @@ def smoke(binary):
         child = b'CLAMHOOK-TEST-CHILD-MARKER'
         db = folder/'fixture.ndb'
         db.write_text('Hook.Child:0:*:' + child.hex() + '\n')
+        ldb = folder/'fixture.ldb'
+        trigger = 'Hook.Trigger;Engine:51-255,Target:0,External:titanarum;0&1;255044462d;'
+        ldb.write_text(trigger + b'not in fixture'.hex() + '\n')
         address = str(folder/'broker.sock')
-        args = [binary, '-d', str(db), '--allmatch', '--no-summary', str(path)]
+        args = [binary, '-d', str(db), '-d', str(ldb), '--allmatch', '--no-summary', str(path)]
         env = os.environ.copy()
         env.pop('CLAMAV_ANALYSIS_SOCKET', None)
 
@@ -47,6 +50,11 @@ def smoke(binary):
         if baseline.returncode != 0:
             raise RuntimeError(baseline.stdout)
         env['CLAMAV_ANALYSIS_SOCKET'] = address
+        env['CLAMAV_ANALYSIS_TRIGGER'] = 'rules'
+        miss = scan()
+        if miss.returncode != 0:
+            raise RuntimeError('nonmatching signature reached broker: ' + miss.stdout)
+        ldb.write_text(trigger + b'/Catalog'.hex() + '\n')
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(address)
             listener.listen()
@@ -58,6 +66,8 @@ def smoke(binary):
                     with listener.accept()[0] as conn:
                         conn.settimeout(2)
                         prefix, length, depth, *_ = REQUEST.unpack(read_exact(conn, REQUEST.size))
+                        if prefix[:4] != b'BBH2' or read_exact(conn, 1) != bytes([129]):
+                            raise ValueError('missing Titan PDF action')
                         if depth or prefix[20:] != digest(data) or read_exact(conn, length) != data or conn.recv(1):
                             raise ValueError('unexpected layer')
                         conn.sendall(encode(prefix, [1, 3], [(1, b'test')], [(16, child)]))
@@ -69,12 +79,12 @@ def smoke(binary):
             result = scan()
             thread.join(11)
             expected = ['Argon.PDF.CredentialLanguage', 'Blastbox.PDF.ExecutableDropper', 'Hook.Child']
-            if errors or thread.is_alive() or result.returncode != 1 or any(s not in result.stdout for s in expected):
+            if errors or thread.is_alive() or 'Hook.Trigger' in result.stdout or result.returncode != 1 or any(s not in result.stdout for s in expected):
                 raise RuntimeError((errors, result.stdout))
         missing = scan()
         if missing.returncode != 2:
             raise RuntimeError('missing broker must fail: ' + missing.stdout)
-        print('PASS: disabled, all-match, nested child, unavailable broker')
+        print('PASS: disabled, gate miss, gate hit, all-match, nested child, unavailable broker')
 
 
 if __name__ == '__main__':

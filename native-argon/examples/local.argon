@@ -1,0 +1,7 @@
+[
+  {
+    "id": "Test:LocalMarker",
+    "strings": {"marker": {"buffer": "payload", "content": "CLAM-ARGON-LOCAL-MARKER"}},
+    "condition": "marker"
+  }
+]

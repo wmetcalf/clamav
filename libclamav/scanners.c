@@ -4838,6 +4838,86 @@ cleanup:
 }
 #endif
 
+#ifdef HAVE_NATIVE_ARGON
+#include "native_argon.h"
+
+static cl_error_t native_argon_layer(cli_ctx *ctx, cli_file_t type)
+{
+    struct analysis_budget *b = ctx->analysis;
+    struct ca_view view = {0};
+    cl_error_t ret = CL_SUCCESS;
+    int64_t start = ah_now();
+    int64_t allowance = b->remaining < b->call_ms ? b->remaining : b->call_ms;
+    size_t length = ctx->fmap->len;
+    if (start < 0) return CL_ERROR;
+    if (length > AH_MAX_BYTES) return CL_EMAXSIZE;
+    if (ctx->time_limit.tv_sec) {
+        struct timeval tv;
+        if (gettimeofday(&tv, NULL)) return CL_ERROR;
+        int64_t left = ((int64_t)ctx->time_limit.tv_sec - tv.tv_sec) * 1000 +
+                       ((int64_t)ctx->time_limit.tv_usec - tv.tv_usec) / 1000;
+        if (left <= 0) return CL_ETIMEOUT;
+        if (left < allowance) allowance = left;
+    }
+    const uint8_t *input = fmap_need_off_once(ctx->fmap, 0, length);
+    if (!input) return CL_EMAP;
+    int64_t now = ah_now();
+    if (now < start) return CL_ERROR;
+    allowance -= now - start;
+    int rc = ca_scan(ctx->engine->argon_db, input, length, type == CL_TYPE_PDF,
+                     !b->in_child && !b->failure, allowance > 0 ? (uint32_t)allowance : 0,
+                     b->calls < 4 ? 4 - b->calls : 0, b->bytes, b->files, &view);
+    int64_t finished = ah_now();
+    if (view.called) {
+        b->calls++;
+        if (finished < now || finished - now >= allowance) rc = 1;
+        b->remaining -= finished - start;
+        if (b->remaining < 0) b->remaining = 0;
+    }
+    if (view.nhits > 32 || view.local_hits > view.nhits || view.nfiles > b->files || view.left > b->bytes) {
+        ret = CL_ERROR;
+        goto done;
+    }
+    /* Preserve independently matched raw signatures even if enrichment failed. */
+    if (rc) view.nhits = view.local_hits;
+    if (rc && !b->failure)
+        b->failure = rc == 1 ? CL_ETIMEOUT : (rc == 3 ? CL_EMAXSIZE : CL_ERROR);
+    for (size_t i = 0; i < view.nhits; ++i) {
+        ret = cli_append_virus(ctx, view.hits[i]);
+        if (ret != CL_SUCCESS) goto done;
+    }
+    if (rc) goto done;
+    ret = cli_checktimelimit(ctx);
+    if (ret != CL_SUCCESS) goto done;
+    b->bytes = (uint32_t)view.left;
+    b->files -= view.nfiles;
+    for (size_t i = 0; i < view.nfiles; ++i) {
+        if (ctx->recursion_level + 1 >= ctx->recursion_stack_size) {
+            ret = CL_EMAXREC;
+            goto done;
+        }
+        ret = cli_checklimits("Argon enrichment", ctx, view.lengths[i], 0, 0);
+        if (ret != CL_SUCCESS) goto done;
+        b->in_child = true;
+        ret = cli_magic_scan_buff(view.files[i], view.lengths[i], ctx, "argon-child.bin", LAYER_ATTRIBUTES_NONE);
+        b->in_child = false;
+        if (ret != CL_SUCCESS) goto done;
+    }
+done:
+    ca_result_free(&view);
+    return ret;
+}
+
+static cl_error_t run_native_argon(cli_ctx *ctx, cli_file_t type)
+{
+    if (!ctx->analysis || !ctx->engine->argon_db) return CL_SUCCESS;
+    cl_error_t ret = native_argon_layer(ctx, type);
+    if (ret == CL_VIRUS || ret == CL_VERIFIED || ret == CL_BREAK) return ret;
+    if (ret != CL_SUCCESS && !ctx->analysis->failure) ctx->analysis->failure = ret;
+    return CL_SUCCESS;
+}
+#endif
+
 cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
 {
     cl_error_t status = CL_SUCCESS;
@@ -5048,7 +5128,10 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     // For this check, we don't care if the CL_SCAN_GENERAL_ALLMATCHES option is enabled, hence the `~`.
     if (!((ctx->options->general & ~CL_SCAN_GENERAL_ALLMATCHES) || (ctx->options->parse) || (ctx->options->heuristic) || (ctx->options->mail) || (ctx->options->dev))) {
         status = cli_scan_fmap(ctx, CL_TYPE_ANY, false, NULL, AC_SCAN_VIR, NULL);
-        // It doesn't matter what was returned, always go to the end after this. Raw mode! No parsing files!
+#ifdef HAVE_NATIVE_ARGON
+        if (status == CL_SUCCESS) status = run_native_argon(ctx, type);
+#endif
+        // Raw mode skips file type parsers.
         goto done;
     }
 
@@ -5614,7 +5697,15 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     }
 
 #ifdef HAVE_ANALYSIS_HOOK
-    if (ctx->analysis && !ctx->analysis->in_child && !ctx->analysis->failure) {
+#ifdef HAVE_NATIVE_ARGON
+    ret = run_native_argon(ctx, type);
+    if (ret != CL_SUCCESS) {
+        status = ret;
+        goto done;
+    }
+#endif
+    if (ctx->analysis && ctx->analysis->path && ctx->analysis->path[0] &&
+        !ctx->analysis->in_child && !ctx->analysis->failure) {
         bool pdf = type == CL_TYPE_PDF && SCAN_PARSE_PDF && (DCONF_DOC & DOC_CONF_PDF);
         uint8_t action = ctx->recursion_stack[ctx->recursion_level].external_pending;
         if (pdf && ctx->analysis->argon_gate) action |= AH_ARGON;
@@ -6053,7 +6144,7 @@ static cl_error_t scan_common(
 #ifdef HAVE_ANALYSIS_HOOK
     struct analysis_budget budget = {.path = getenv("CLAMAV_ANALYSIS_SOCKET"),
                                      .files = AH_MAX_ITEMS, .bytes = AH_MAX_BYTES};
-    if (budget.path && budget.path[0]) {
+    if ((engine && engine->argon_db) || (budget.path && budget.path[0])) {
         budget.call_ms = analysis_ms("CLAMAV_ANALYSIS_TIMEOUT_MS", 750, 60000);
         budget.remaining = analysis_ms("CLAMAV_ANALYSIS_BUDGET_MS", 2000, 240000);
         ctx.analysis = &budget;

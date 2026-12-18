@@ -410,6 +410,26 @@ set(LIBCLAMAV_SOURCES
 if(ENABLE_SHARED_LIB)
     # The clamav shared library.
     add_library( clamav SHARED )
+    if(ENABLE_NATIVE_ARGON)
+        find_program(CLAM_ARGON_CARGO cargo REQUIRED)
+        set(_ca_src "${CMAKE_SOURCE_DIR}/native-argon")
+        set(_ca_target "${CMAKE_BINARY_DIR}/native-argon")
+        set(_ca_library "${_ca_target}/release/libclam_argon.so")
+        add_custom_command(OUTPUT "${_ca_library}"
+            COMMAND "${CLAM_ARGON_CARGO}" build --release --manifest-path "${_ca_src}/Cargo.toml"
+                    --target-dir "${_ca_target}"
+            WORKING_DIRECTORY "${_ca_src}"
+            DEPENDS "${_ca_src}/Cargo.toml" "${_ca_src}/build.rs" "${_ca_src}/http.c"
+                    "${_ca_src}/src/lib.rs" "${_ca_src}/src/backend.rs"
+            VERBATIM)
+        add_custom_target(clam_argon_build DEPENDS "${_ca_library}")
+        add_library(clam_argon_native SHARED IMPORTED)
+        set_target_properties(clam_argon_native PROPERTIES IMPORTED_LOCATION "${_ca_library}")
+        add_dependencies(clamav clam_argon_build)
+        target_compile_definitions(clamav PRIVATE HAVE_NATIVE_ARGON=1)
+        target_link_libraries(clamav PRIVATE clam_argon_native)
+        install(FILES "${_ca_library}" DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT libraries)
+    endif()
     if(ENABLE_ANALYSIS_HOOK)
         target_sources(clamav PRIVATE analysis_hook.c analysis_hook.h)
         target_compile_definitions(clamav PRIVATE HAVE_ANALYSIS_HOOK=1)

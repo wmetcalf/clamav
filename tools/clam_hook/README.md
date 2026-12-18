@@ -1,5 +1,7 @@
 # ClamAV rule-driven analysis hooks
 
+For native .argon databases and direct HTTP or Blastbox calls without Python, see the [native integration](../../native-argon/README.md). This page covers the optional socket broker.
+
 Experimental Linux shared-library integration. Both the build switch and the per-process socket setting are required. The scanner selects a layer, the broker submits those bytes to one configured Blastbox engine, and Argon Matrix evaluates the returned values. The scanner consumes a bounded reply before finalizing the layer. Standard bytecode files and the VM ABI are unchanged.
 
 The branch also includes Argon acceleration. That switch is independent. The broker uses the Python RuleSet API for structured matching. The native accelerator alone cannot run this broker.

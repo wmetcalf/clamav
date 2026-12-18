@@ -348,6 +348,8 @@ struct cl_engine {
     /* Database information from .info files */
     struct cli_dbinfo *dbinfo;
 
+    struct ca_database *argon_db; /* Owned by this engine, never by the settings clone. */
+
     /* Signature counting, for progress callbacks */
     size_t num_total_signatures;
 

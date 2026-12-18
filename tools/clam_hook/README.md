@@ -36,6 +36,59 @@ CLAMAV_ANALYSIS_SOCKET="$HOME/.clam-hook/pdf.sock" build/clamscan/clamscan \
 
 The socket parent must be protected against untrusted writes. Both peers verify the effective uid. The broker accepts HTTPS or numeric loopback HTTP only and follows no redirects. Remove a stale socket only after verifying the old process has stopped. To disable the hook, unset CLAMAV_ANALYSIS_SOCKET and restart scanner processes. Use a fresh daemon when changing profiles.
 
+## HTTP backends and deadlines
+
+Choose exactly one operator-configured backend. The scanner still talks to its private local Unix socket. Only the broker handles HTTP and credentials.
+
+- `--endpoint https://blastbox.example.invalid` uses the existing Blastbox submit, poll, metadata and artifact API with BLASTBOX_API_KEY.
+- `--api-url https://analysis.example.invalid/v1/scan` posts the selected PDF layer once and expects a synchronous JSON response. Set CLAMAV_ANALYSIS_API_KEY only on the broker. The URL can contain a path. Credentials in URLs, query strings, redirects and plaintext HTTP outside numeric loopback are disallowed. Use a trusted service approved to receive submitted content. The remote service controls retention.
+
+Example for an API allowed five seconds per layer, with ten seconds of hook time across the scan. Replace the reserved example hostname and supply the key in the broker service environment.
+
+```sh
+python3 tools/clam_hook/broker.py --socket "$HOME/.clam-hook/pdf.sock" \
+    --api-url https://analysis.example.invalid/v1/scan --engine titanarum \
+    --rules tools/clam_hook/rules.json --connect-timeout-ms 500 \
+    --read-timeout-ms 4500 --total-timeout-ms 5000
+```
+
+Configure the scanner process separately. Restart clamd after changing its environment.
+
+```sh
+CLAMAV_ANALYSIS_SOCKET="$HOME/.clam-hook/pdf.sock" \
+CLAMAV_ANALYSIS_TIMEOUT_MS=5000 CLAMAV_ANALYSIS_BUDGET_MS=10000 \
+    build/clamscan/clamscan --allmatch --gen-json sample.pdf
+```
+
+| Setting | Default ms | Allowed ms | Scope |
+|---|---:|---:|---|
+| --connect-timeout-ms | 750 | 1–60000 | Socket connection and TLS setup, bounded by remaining time |
+| --read-timeout-ms | 750 | 1–60000 | Idle read including time to first response |
+| --total-timeout-ms | 750 | 1–60000 | Whole broker call, including job polling, artifact reads and local rules |
+| --poll-wait-ms | 250 | 0–60000 | Blastbox long poll, capped at half the read and remaining budgets |
+| CLAMAV_ANALYSIS_TIMEOUT_MS | 750 | 1–60000 | Scanner deadline per layer |
+| CLAMAV_ANALYSIS_BUDGET_MS | 2000 | 1–240000 | Scanner cumulative budget per root |
+
+The earliest applicable deadline wins, including ClamAV's native scan deadline. Configure both processes when raising defaults. Read timeouts measure inactivity. Polling and incremental reads never renew the total budget. The scanner enforces its monotonic deadline even during remote DNS resolution or blocked broker work. The broker's request process has a hard watchdog with 50 ms cleanup allowance. No automatic POST retries. A timeout, malformed response, missing data or non-success status cannot produce a successful empty result. A disconnected remote service may continue processing.
+
+### Synchronous API contract
+
+POST the raw PDF bytes with Content-Type application/pdf, Accept application/json, Authorization Bearer, X-Analysis-Engine, X-Input-SHA256 (lowercase hex) and X-Timeout-Ms (remaining duration at request construction). Return HTTP 200 with application/json. All six identity and output fields plus schema below are required, with no extras. Echo the input digest and requested engine. The following illustrative response uses placeholders for digests.
+
+```json
+{
+  "schema": "clam-analysis/1",
+  "engine": "titanarum",
+  "status": "ok",
+  "input_sha256": "<sha256 of raw request body>",
+  "detections": ["js_indicator.executable_dropper"],
+  "buffers": [{"name": "text", "data_b64": "dGVzdA=="}],
+  "files": [{"kind": "embedded", "bytes": 14, "sha256": "<sha256 of decoded file>", "data_b64": "aGFybWxlc3MgY2hpbGQ="}]
+}
+```
+
+Use empty arrays for absent outputs. Only a complete response may set status to ok. The encoded body cap is 12 MiB. At most 32 detection entries, 256 buffer entries and eight files are allowed, subject to the remaining native budgets. The direct detection allowlist accepts js_indicator.executable_dropper only for titanarum. Other engines return an empty detection array and supply rule inputs. Buffers named text, qr, script or ocr use standard base64. Each value is independently evaluated by local Argon rules. Files use embedded or decoded, a decoded byte count, a SHA-256 digest and standard base64. Files are scanned recursively. Remote filenames, commands and ClamAV signature strings are never accepted. See test_api.py for executable request and response examples.
+
 ## Engine contracts
 
 One configured engine per broker. Input cannot override the engine, endpoint, rule path or network policy. The broker submits multipart file, engine and net_policy=none, polls the job, reads dispatcher-validated metadata and retrieves selected artifacts by ID. It rechecks input and artifact digests, lengths, engine and completion. Artifact paths and supplied filenames never enter ClamAV.
@@ -66,11 +119,11 @@ This first implementation replaces the earlier draft JSON framing between C and 
 | Response | !52sBBBBI | prefix, status, detection count, buffer count, file count, sum of data lengths |
 | Item | !BI32s | kind, byte length, SHA-256, followed immediately by the raw data |
 
-The request body contains exactly the current fmap slice. The success response body starts with one byte per unique detection in order, then all buffer items, then all file items. Status 0 means completed, 1 timeout and 2 failure. An error has no consumable payload. Buffer IDs 1–4 are text, QR, script and OCR respectively. File IDs 16 and 17 mean embedded and decoded. Current adapters emit 16. File names are synthesized locally. Files must exceed five bytes for ClamAV to scan them. A direct echo of the input is rejected.
+The request body contains exactly the current fmap slice. The success response body starts with one byte per unique detection in order, then all buffer items, then all file items. Status 0 means completed, 1 timeout and 2 failure. An error has no consumable payload. Buffer IDs 1–4 are text, QR, script and OCR respectively. File IDs 16 and 17 mean embedded and decoded. Blastbox adapters emit 16. The synchronous API supports both. File names are synthesized locally. Files must exceed five bytes for ClamAV to scan them. A direct echo of the input is rejected.
 
 ## Boundaries and operational limits
 
-- Up to four calls and 2,000 ms of cumulative broker work per root. Each call gets at most 750 ms or the remaining native deadline. The C side enforces an absolute monotonic cutoff. The broker forks up to four same-uid processes with an 800 ms watchdog. A slow or saturated service causes an incomplete scan. Remote jobs may continue after disconnect. Configure independent Blastbox job and retention limits.
+- Up to four calls per root. Defaults are 2,000 ms cumulative and 750 ms per call. The C side enforces an absolute monotonic cutoff. The broker forks up to four same-uid processes with an adjustable deadline watchdog. A slow or saturated service causes an incomplete scan. Remote jobs may continue after disconnect. Configure independent Blastbox job and retention limits.
 - At most 8 MiB of input per eligible PDF, 8 MiB combined returned data and eight children per root. Each reply has at most four named buffers of 256 KiB each. The header permits 32 findings but the initial allowlist permits only three unique codes. Metadata HTTP responses are capped at 1 MiB.
 - Validate the entire frame before emitting findings. First-hit mode can stop before child scans. All-match follows native callback behavior. Returned children use cli_magic_scan_buff, the ordinary scan limits and the same root context. External hooks are suppressed throughout returned child subtrees. Clean-cache reads and writes are bypassed for the entire enabled scan including containers.
 - A required failure is sticky at the root when no native positive or trust verdict supersedes it. The hook runs on normal PDF parser fall-through. Raw-only, trusted, aborted and early-exit paths retain native semantics. There is no generic logical-signature trigger, signed bundle loader, cross-engine fan-out or remote cancellation yet. The default time budget assumes warm workers. Measure it locally before any rollout.

@@ -1,5 +1,6 @@
 """Local BBH1 PDF broker. Requires Linux and Argon Matrix's Python binding."""
 import argparse
+import base64
 import hashlib
 import http.client
 import json
@@ -44,34 +45,71 @@ def parse(data):
     return json.loads(data, object_pairs_hook=unique)
 
 
-class Blastbox:
-    def __init__(self, endpoint, token):
+def remaining(end):
+    left = end - time.monotonic()
+    if left <= 0:
+        raise TimeoutError()
+    return left
+
+
+class HTTP:
+    def __init__(self, endpoint, token, *, connect_ms=750, read_ms=750, total_ms=750):
+        require(all(type(v) is int and 1 <= v <= 60000 for v in (connect_ms, read_ms, total_ms)))
+        require(token and all(33 <= ord(c) <= 126 for c in token))
         url = urlsplit(endpoint)
-        require(url.hostname and not url.username and not url.password and
-                not url.query and not url.fragment and url.path in ('', '/'))
+        require(url.hostname and url.username is None and url.password is None and
+                not url.query and not url.fragment and url.port != 0)
         require(url.scheme == 'https' or
                 (url.scheme == 'http' and url.hostname in ('127.0.0.1', '::1')))
         self.url = url
         self.token = token
+        self.connect = connect_ms / 1000
+        self.read = read_ms / 1000
+        self.total = total_ms / 1000
 
-    def call(self, path, end, cap=1 << 20, body=None, content_type=None):
-        left = end - time.monotonic()
-        if left <= 0:
-            raise TimeoutError()
+    def request(self, path, end, cap, body, content_type, expected, extra=None):
         cls = http.client.HTTPSConnection if self.url.scheme == 'https' else http.client.HTTPConnection
-        conn = cls(self.url.hostname, self.url.port, timeout=left)
-        headers = {'Authorization': 'Bearer ' + self.token}
+        conn = cls(self.url.hostname, self.url.port, timeout=min(self.connect, remaining(end)))
+        response = None
+        headers = {'Authorization': 'Bearer ' + self.token, **(extra or {})}
         if content_type:
             headers['Content-Type'] = content_type
         try:
-            conn.request('POST' if body is not None else 'GET', '/v1/jobs' + path, body, headers)
+            conn.connect()
+            sock = conn.sock
+            sock.settimeout(remaining(end))
+            conn.request('POST' if body is not None else 'GET', path, body, headers)
+            sock.settimeout(min(self.read, remaining(end)))
             response = conn.getresponse()
-            require(response.status == (202 if body is not None else 200))
-            data = response.read(cap + 1)
-            require(len(data) <= cap)
-            return data
+            require(response.status == expected)
+            require(response.length is None or response.length <= cap)
+            if response.status == 200 and content_type == 'application/pdf':
+                require(response.headers.get_content_type() == 'application/json')
+            data = bytearray()
+            while not response.isclosed():
+                sock.settimeout(min(self.read, remaining(end)))
+                part = response.read1(min(65536, cap + 1 - len(data)))
+                if not part:
+                    break
+                data.extend(part)
+                require(len(data) <= cap)
+            require(response.length in (None, 0))
+            remaining(end)
+            return bytes(data)
         finally:
+            if response is not None:
+                response.close()
             conn.close()
+
+
+class Blastbox(HTTP):
+    def __init__(self, *args, poll_ms=250, **kwargs):
+        super().__init__(*args, **kwargs)
+        require(self.url.path in ('', '/') and type(poll_ms) is int and 0 <= poll_ms <= 60000)
+        self.poll = poll_ms / 1000
+
+    def call(self, path, end, cap=1 << 20, body=None, content_type=None):
+        return self.request('/v1/jobs' + path, end, cap, body, content_type, 202 if body is not None else 200)
 
     def submit(self, engine, data, end):
         require(engine in ENGINES)
@@ -87,15 +125,31 @@ class Blastbox:
         require(re.fullmatch('[A-Za-z0-9_-]{1,128}', jid))
         path = '/' + jid
         while True:
-            state = parse(self.call(path + '?wait=0.25', end))
+            wait = min(self.poll, self.read / 2, remaining(end) / 2)
+            state = parse(self.call(path + f'?wait={wait:.3f}'.rstrip('0').rstrip('.'), end))
             require(state['job_id'] == jid and state['engine'] == engine)
             require(state.get('net_policy') in (None, 'none'))
             if state['status'] == 'done':
                 break
             require(state['status'] in ('queued', 'running'))
-            time.sleep(.01)
+            time.sleep(min(.01, remaining(end)))
         envelope = parse(self.call(path + '/metadata', end))
         return envelope, lambda key, cap: self.call(path + '/artifacts/' + key, end, cap)
+
+
+class DirectAPI(HTTP):
+    """Single synchronous POST of one selected layer to an operator-defined API."""
+    def submit(self, engine, data, end):
+        require(engine in ENGINES)
+        sha = digest(data).hex()
+        headers = {'Accept': 'application/json', 'X-Analysis-Engine': engine,
+                   'X-Input-SHA256': sha, 'X-Timeout-Ms': str(max(1, int(remaining(end) * 1000)))}
+        raw = self.request(self.url.path or '/', end, 12 << 20, data, 'application/pdf', 200, headers)
+        reply = parse(raw)
+        require(set(reply) == {'schema', 'engine', 'input_sha256', 'status', 'detections', 'buffers', 'files'})
+        require(reply['schema'] == 'clam-analysis/1' and reply['status'] == 'ok'
+                and reply['engine'] == engine and reply['input_sha256'] == sha)
+        return reply, None
 
 
 def node_type(node):
@@ -107,7 +161,6 @@ def analyze(engine, data, envelope, fetch, rules, max_files, budget):
     hexdigest = digest(data).hex()
     require(engine in ENGINES and envelope['engine'] == engine and envelope['status'] == 'ok'
             and envelope['input_sha256'] == hexdigest)
-    require(isinstance(envelope['artifacts'], list) and isinstance(envelope['warnings'], list))
     require(0 <= max_files <= 8 and 0 <= budget <= MAX)
     hits, buffers, files = [], {}, []
     used = 0
@@ -131,6 +184,29 @@ def analyze(engine, data, envelope, fetch, rules, max_files, budget):
         for detection in detections:
             hit(RULES[detection['rule_id']])
 
+    if fetch is None:
+        codes = {'js_indicator.executable_dropper': 3} if engine == 'titanarum' else {}
+        for field, limit in [('detections', 32), ('buffers', 256), ('files', max_files)]:
+            require(isinstance(envelope[field], list) and len(envelope[field]) <= limit)
+        for code in envelope['detections']:
+            require(code in codes)
+            hit(codes[code])
+        for buf in envelope['buffers']:
+            require(set(buf) == {'name', 'data_b64'} and buf['name'] in BUFFERS)
+            require(0 < len(buf['data_b64']) <= 349528)
+            add(buf['name'], base64.b64decode(buf['data_b64'], validate=True))
+        for item in envelope['files']:
+            require(set(item) == {'kind', 'bytes', 'sha256', 'data_b64'})
+            size = item['bytes']
+            require(type(size) is int and 5 < size <= budget - used)
+            require(len(item['data_b64']) == 4 * ((size + 2) // 3))
+            raw = base64.b64decode(item['data_b64'], validate=True)
+            require(len(raw) == size and digest(raw).hex() == item['sha256'] != hexdigest)
+            files.append(({'embedded': 16, 'decoded': 17}[item['kind']], raw))
+            used += size
+        return hits, [(BUFFERS[k], v) for k, v in buffers.items()], files
+
+    require(isinstance(envelope['artifacts'], list) and isinstance(envelope['warnings'], list))
     root = envelope['payload']
     warnings = envelope['warnings']
     for warning in warnings:
@@ -220,15 +296,20 @@ def read_exact(conn, n):
     return bytes(result)
 
 
-def handle(conn, backend, engine, rules):
+def handle(conn, backend, engine, rules, *, watchdog=False):
     start = time.monotonic()
-    conn.settimeout(.75)
+    conn.settimeout(min(backend.total, .75))
     prefix, size, depth, count, ms, budget = REQUEST.unpack(read_exact(conn, REQUEST.size))
-    require(prefix[:4] == b'BBH1' and 0 < size <= MAX and count <= 8 and budget <= MAX and 0 < ms <= 750)
-    end = start + ms / 1000
+    require(prefix[:4] == b'BBH1' and 0 < size <= MAX and count <= 8 and budget <= MAX and 0 < ms <= 60000)
+    end = start + min(ms / 1000, backend.total)
+    if watchdog:
+        # Keep SIG_DFL so a wedged native matcher cannot retain a worker slot.
+        signal.setitimer(signal.ITIMER_REAL, remaining(end) + .05)
+    conn.settimeout(remaining(end))
     try:
         data = read_exact(conn, size)
         require(not conn.recv(1) and digest(data) == prefix[20:])
+        remaining(end)
         envelope, fetch = backend.submit(engine, data, end)
         packet = encode(prefix, *analyze(engine, data, envelope, fetch, rules, count, budget))
         if time.monotonic() >= end:
@@ -237,6 +318,9 @@ def handle(conn, backend, engine, rules):
         # Never log exception text, worker output, job tokens or document content.
         print(f'analysis hook {engine} failed ({type(exc).__name__})', file=sys.stderr, flush=True)
         packet = REPLY.pack(prefix, 1 if isinstance(exc, TimeoutError) else 2, 0, 0, 0, 0)
+    if time.monotonic() >= end:
+        packet = REPLY.pack(prefix, 1, 0, 0, 0, 0)
+    conn.settimeout(max(.001, end - time.monotonic()))
     conn.sendall(packet)
 
 
@@ -270,8 +354,8 @@ def serve(path, backend, engine, rules):
                     try:
                         listener.close()
                         signal.signal(signal.SIGALRM, signal.SIG_DFL)
-                        signal.setitimer(signal.ITIMER_REAL, .8)
-                        handle(conn, backend, engine, rules)
+                        signal.setitimer(signal.ITIMER_REAL, backend.total + .05)
+                        handle(conn, backend, engine, rules, watchdog=True)
                     finally:
                         os._exit(0)
         finally:
@@ -279,18 +363,27 @@ def serve(path, backend, engine, rules):
 
 
 if __name__ == '__main__':
-    import argon_matrix
     parser = argparse.ArgumentParser()
     parser.add_argument('--socket', required=True)
-    parser.add_argument('--endpoint', required=True)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--endpoint', help='Blastbox jobs API origin')
+    target.add_argument('--api-url', help='single POST endpoint for clam-analysis/1')
+    parser.add_argument('--connect-timeout-ms', type=int, default=750)
+    parser.add_argument('--read-timeout-ms', type=int, default=750)
+    parser.add_argument('--total-timeout-ms', type=int, default=750)
+    parser.add_argument('--poll-wait-ms', type=int, default=250)
     parser.add_argument('--engine', required=True, choices=ENGINES)
     parser.add_argument('--rules', type=Path, required=True)
     args = parser.parse_args()
-    token = os.environ['BLASTBOX_API_KEY']
+    import argon_matrix
+    token = os.environ['CLAMAV_ANALYSIS_API_KEY' if args.api_url else 'BLASTBOX_API_KEY']
     require(token and token.strip() == token)
     source = args.rules.read_text()
     definitions = parse(source)
     require(isinstance(definitions, list) and definitions)
     ids = [r['id'] for r in definitions]
     require(len(ids) == len(set(ids)) and set(ids) <= RULES.keys())
-    serve(args.socket, Blastbox(args.endpoint, token), args.engine, argon_matrix.RuleSet(source))
+    limits = dict(connect_ms=args.connect_timeout_ms, read_ms=args.read_timeout_ms, total_ms=args.total_timeout_ms)
+    backend = (DirectAPI(args.api_url, token, **limits) if args.api_url else
+               Blastbox(args.endpoint, token, poll_ms=args.poll_wait_ms, **limits))
+    serve(args.socket, backend, args.engine, argon_matrix.RuleSet(source))

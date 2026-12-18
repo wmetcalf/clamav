@@ -39,6 +39,7 @@ class Rules:
 
 
 class Fake:
+    total = .75
     def submit(self, engine, data, end):
         b.require(data == INPUT)
         return envelope(), lambda key, cap: {'file': CHILD, 'js': SCRIPT}[key]
@@ -124,7 +125,7 @@ class Mapping(unittest.TestCase):
         self.assertEqual(hits[0]['rule_id'], 'phish:credential_language')
 
 
-class Wire(unittest.TestCase):
+class NativeClient:
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
@@ -170,6 +171,8 @@ int run(int fd, const unsigned char *data, unsigned len, int timeout) {
             self.assertEqual(errors, [])
             return rc
 
+
+class Wire(NativeClient, unittest.TestCase):
     def test_roundtrip(self):
         self.assertEqual(self.exchange(lambda sock:b.handle(sock, Fake(), 'titanarum', Rules())), 0)
 

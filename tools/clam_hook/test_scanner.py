@@ -76,11 +76,15 @@ static int cli_magic_scan_buff(const void *p, size_t n, cli_ctx *ctx, const char
     return mode == 5 ? CL_VIRUS : CL_SUCCESS;
 }
 int main(void) {
+    assert(analysis_ms("AH_TEST_UNKNOWN", 750, 60000) == 750);
+    assert(analysis_ms("AH_TEST_CALL", 750, 60000) == 5000);
+    assert(!analysis_ms("AH_TEST_BAD", 750, 60000));
+    assert(!analysis_ms("AH_TEST_CALL", 750, 4999));
     int expected[] = {CL_SUCCESS, CL_VIRUS, CL_ETIMEOUT, CL_ERROR, CL_EMAXSIZE, CL_VIRUS};
     for (mode=0; mode<6; mode++) {
         hits=children=buffers=0;
         clock_ms=10;
-        struct analysis_budget budget={.path="/test",.files=8,.bytes=AH_MAX_BYTES,.remaining=2000};
+        struct analysis_budget budget={.path="/test",.files=8,.bytes=AH_MAX_BYTES,.call_ms=750,.remaining=2000};
         fmap_t map={10};
         cli_ctx ctx={.analysis=&budget,.fmap=&map,.recursion_level=1,
                      .recursion_stack_size=4,.this_layer_metadata_json=&map};
@@ -104,4 +108,4 @@ class Scanner(unittest.TestCase):
             binary = Path(tmp)/'check'
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(LIB),
                             '-x','c','-','-o',str(binary)],input=STUBS+helper+MAIN,text=True,check=True)
-            subprocess.run([binary],check=True)
+            subprocess.run([binary],check=True,env={'AH_TEST_CALL':'5000','AH_TEST_BAD':'-100'})

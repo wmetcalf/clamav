@@ -4732,10 +4732,24 @@ struct analysis_budget {
     const char *path;
     unsigned calls, files;
     uint32_t bytes;
-    int64_t remaining;
+    int64_t remaining, call_ms;
     bool in_child;
     cl_error_t failure;
 };
+
+/* Keep the per-call timeout representable by BBH1's unsigned 16-bit field. */
+static int64_t analysis_ms(const char *key, unsigned fallback, unsigned max_ms)
+{
+    const char *v = getenv(key);
+    unsigned value = 0;
+    if (!v) return fallback;
+    for (; *v; ++v) {
+        if (*v < '0' || *v > '9') return 0;
+        value = value * 10 + (unsigned)(*v - '0');
+        if (value > max_ms) return 0;
+    }
+    return value;
+}
 
 static cl_error_t analyze_pdf_layer(cli_ctx *ctx)
 {
@@ -4747,7 +4761,7 @@ static cl_error_t analyze_pdf_layer(cli_ctx *ctx)
     struct ah_result result = {0};
     cl_error_t ret = CL_SUCCESS;
     int64_t start = ah_now();
-    int64_t allowance = b->remaining < 750 ? b->remaining : 750;
+    int64_t allowance = b->remaining < b->call_ms ? b->remaining : b->call_ms;
     size_t length = ctx->fmap->len;
     if (start < 0) return CL_ERROR;
     if (b->calls >= 4) return CL_EMAXFILES;
@@ -6033,8 +6047,12 @@ static cl_error_t scan_common(
     cli_ctx ctx = {0};
 #ifdef HAVE_ANALYSIS_HOOK
     struct analysis_budget budget = {.path = getenv("CLAMAV_ANALYSIS_SOCKET"),
-                                     .files = AH_MAX_ITEMS, .bytes = AH_MAX_BYTES, .remaining = 2000};
-    if (budget.path && budget.path[0]) ctx.analysis = &budget;
+                                     .files = AH_MAX_ITEMS, .bytes = AH_MAX_BYTES};
+    if (budget.path && budget.path[0]) {
+        budget.call_ms = analysis_ms("CLAMAV_ANALYSIS_TIMEOUT_MS", 750, 60000);
+        budget.remaining = analysis_ms("CLAMAV_ANALYSIS_BUDGET_MS", 2000, 240000);
+        ctx.analysis = &budget;
+    }
 #endif
 #ifdef HAVE_ARGON_VECTORSCAN
     ctx.argon_owns_scan_scratch = true;
@@ -6064,6 +6082,9 @@ static cl_error_t scan_common(
     /* Initialize output variables */
     *verdict_out    = CL_VERDICT_NOTHING_FOUND;
     *last_alert_out = NULL;
+#ifdef HAVE_ANALYSIS_HOOK
+    if (ctx.analysis && (!budget.call_ms || !budget.remaining)) return CL_EARG;
+#endif
 
     // If the caller provided a file type hint, we make a best effort to use it.
     if (file_type_hint) {

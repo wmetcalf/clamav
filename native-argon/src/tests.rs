@@ -319,6 +319,7 @@ fn reject_substituted_render_before_analysis() {
     let meta = json!({
         "engine":"clippyshot", "input_sha256":format!("{:x}", Sha256::digest(input)),
         "status":"ok", "warnings":[], "payload":{"_type":"record","fields":{},
+            "children":[{"_type":"page","index":1,"image":{"id":"page1"}}],
             "metadata":{"fields":{"truncated":false,"page_count_total":1,"page_count_rendered":1}}},
         "artifacts":[{"kind":"image","id":"page1","bytes":7,
                       "sha256":format!("{:x}",Sha256::digest(b"correct"))}]

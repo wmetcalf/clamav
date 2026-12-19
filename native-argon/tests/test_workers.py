@@ -130,10 +130,12 @@ def message(invite):
     return msg.as_bytes()
 
 
-def office():
+def office(blank=False):
     import docx
 
     doc = docx.Document()
+    if blank:
+        doc.add_page_break()  # Deliberately blank first page.
     doc.add_heading("ORANGE PLANET", 1)
     doc.add_picture(io.BytesIO(qr_png()), width=docx.shared.Inches(2))
     buf = io.BytesIO()
@@ -255,7 +257,7 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
     certs = Path(os.environ["CALLOUT_CERTS"]).resolve(strict=True)
     sample = tmp_path / "input"
     source = (
-        office()
+        office(blank=engine == "clippyshot")
         if case == "docx"
         else {
             "quoted": SOURCE,
@@ -451,6 +453,10 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
 
             images = {key for key, item in artifacts.items() if item["kind"] == "image"}
             assert images
+            if engine == "clippyshot":
+                fields = meta["payload"]["metadata"]["fields"]
+                assert fields["page_count_total"] == 2 and fields["page_count_rendered"] == 1
+                assert json.loads(fields["clippyshot_metadata"])["render"]["blank_pages"] == [1]
             for key in images:
                 with Image.open(io.BytesIO(verified_bytes(key))) as image:
                     image.verify()

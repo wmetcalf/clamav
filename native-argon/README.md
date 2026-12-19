@@ -104,7 +104,7 @@ For OCR rules, set `CLAMAV_ARGON_TESSERACT` to an absolute executable path at da
 
 The adapter verifies the dispatcher receipt and metadata first, then checks the size and SHA-256 of every fetched image. It decodes each PNG once and computes only the requested features. Each hash is passed to Argon as a hexadecimal string. Each page and QR payload is evaluated independently. A rule emits at most one alert per layer. QR data stays local and URLs are never followed.
 
-A response can contain up to 16 processed images, 12 million pixels per image, 8192 pixels per dimension and 32 million pixels total. Image bytes and derived buffers consume the existing shared byte budget. ClippyShot reports must be complete and have matching total and rendered page counts. Missing images, invalid PNGs, digest failures, OCR failures or exhausted budgets make enrichment incomplete. Local matches survive. In-process image operations check the deadline between operations.
+A response can contain up to 16 processed images, 12 million pixels per image, 8192 pixels per dimension and 32 million pixels total. Image bytes and derived buffers consume the existing shared byte budget. ClippyShot reports must be complete and account for each page through a rendered image or an explicitly recorded skipped blank page. Missing images, invalid PNGs, digest failures, OCR failures or exhausted budgets make enrichment incomplete. Local matches survive. In-process image operations check the deadline between operations.
 
 ### Local worker verification
 

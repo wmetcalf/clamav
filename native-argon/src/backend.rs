@@ -173,10 +173,34 @@ impl Backend {
             if self.engine == "clippyshot" {
                 let fields = &v["payload"]["metadata"]["fields"];
                 let pages = fields["page_count_rendered"].as_u64().ok_or(Error::Invalid)?;
-                check(fields["truncated"] == false && pages > 0 &&
-                      fields["page_count_total"].as_u64() == Some(pages))?;
+                let total = fields["page_count_total"].as_u64().ok_or(Error::Invalid)?;
+                check(fields["truncated"] == false && pages <= total)?;
+                // ClippyShot omits blank pages by default. The signed detailed
+                // report must account for every omission, including its index.
+                let mut seen = std::collections::HashSet::new();
+                if pages < total {
+                    let detail: Value = serde_json::from_str(string(fields, "clippyshot_metadata")?)
+                        .map_err(|_| Error::Invalid)?;
+                    let render = &detail["render"];
+                    let blanks = list(render, "blank_pages")?;
+                    check(render["truncated"] == false &&
+                          render["page_count_total"] == total && render["page_count_rendered"] == pages &&
+                          render["blank_pages_skipped"] == total - pages && blanks.len() as u64 == total - pages)?;
+                    for blank in blanks {
+                        let index = blank.as_u64().ok_or(Error::Invalid)?;
+                        check(index > 0 && index <= total && seen.insert(index))?;
+                    }
+                }
                 if !wanted.is_empty() {
-                    check(artifacts.iter().filter(|a| a["kind"] == "image").count() as u64 >= pages)?;
+                    let nodes = list(&v["payload"], "children")?;
+                    check(nodes.len() as u64 == pages && pages <= 16)?;
+                    let mut image_ids = std::collections::HashSet::new();
+                    for page in nodes {
+                        let index = page["index"].as_u64().ok_or(Error::Invalid)?;
+                        let key = string(&page["image"], "id")?;
+                        check(index > 0 && index <= total && seen.insert(index) && image_ids.insert(key) &&
+                              artifacts.iter().any(|a| a["kind"] == "image" && a["id"] == key))?;
+                    }
                 }
             }
             let mail = self.engine == "email-convert";

@@ -14,6 +14,7 @@ extern "C" {
 }
 
 pub struct Backend {
+    pub tesseract: Option<std::path::PathBuf>,
     pub pin: Option<crate::receipt::Pin>,
     pub route: bool,
     pub engine: String,
@@ -80,6 +81,7 @@ impl Backend {
         }
         let pin = if direct { None } else { Some(crate::receipt::Pin::load()?) };
         Ok(Self {
+            tesseract: env::var_os("CLAMAV_ARGON_TESSERACT").map(Into::into),
             pin, route,
             engine, endpoint, direct, token: CString::new(secret).map_err(|_| Error::Invalid)?,
             connect: setting("CLAMAV_ARGON_CONNECT_MS", 750)?,
@@ -88,7 +90,7 @@ impl Backend {
         })
     }
 
-    pub fn fetch(&self, input: &[u8], pdf: bool, end: Instant, bytes: usize, files: usize) -> Result<Output> {
+    pub fn fetch(&self, input: &[u8], pdf: bool, end: Instant, bytes: usize, files: usize, wanted: &std::collections::HashSet<&str>) -> Result<Output> {
         let digest = sha(input);
         let call = |op: i32, path: &str, cap: usize| -> Result<Vec<u8>> {
             let url = CString::new(format!("{}{}", self.endpoint, path)).map_err(|_| Error::Invalid)?;
@@ -175,9 +177,15 @@ impl Backend {
                     && fields["message_count"].as_u64() == Some(artifacts.len() as u64)
                     && !artifacts.is_empty() && artifacts.len() <= files)?;
             }
+            let mut pixels = 32_000_000;
+            let mut images = 0;
             for artifact in artifacts {
                 let kind = string(artifact, "kind")?;
-                if mail {
+                let rendered = kind == "image" && !wanted.is_empty();
+                if rendered {
+                    images += 1;
+                    if images > 16 { return Err(Error::Limit); }
+                } else if mail {
                     let key = string(artifact, "id")?;
                     let number = key.strip_prefix("message-").ok_or(Error::Invalid)?;
                     check(kind == "file" && number.len() == 6
@@ -191,12 +199,16 @@ impl Backend {
                 let n = artifact["bytes"].as_u64().ok_or(Error::Invalid)?;
                 check(n > 0 && n <= output.left as u64)?;
                 if kind == "script" { check(n <= 262144)?; }
-                else { check(output.files.len() < files)?; }
+                else if !rendered { check(output.files.len() < files)?; }
                 let data = call(0, &format!("{path}/artifacts/{key}"), n as usize)?;
                 check(data.len() as u64 == n && sha(&data) == string(artifact, "sha256")?)?;
-                if kind == "script" { output.buffer("script", data)?; }
+                if rendered {
+                    output.charge(n as usize)?;
+                    crate::render::analyze(&data, wanted, self.tesseract.as_deref(), &mut pixels, end, &mut output)?;
+                } else if kind == "script" { output.buffer("script", data)?; }
                 else { output.child(artifact, data, &digest)?; }
             }
+            check(wanted.is_empty() || images > 0)?;
         }
         remaining(end)?;
         Ok(output)

@@ -11,6 +11,10 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+rosetta-squint-hash = "=1.0.3"
+rqrr = { version = "0.10.1", default-features = false }
+tempfile = "3"
 openssl = "0.10"
 argon-matrix = { git = "https://github.com/wmetcalf/argon-matrix.git", rev = "f8d05e27341488eeee33e5b9a4c594cc59c7deef", default-features = false }
 base64 = "0.22"

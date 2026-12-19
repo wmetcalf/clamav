@@ -420,7 +420,7 @@ if(ENABLE_SHARED_LIB)
                     --target-dir "${_ca_target}"
             WORKING_DIRECTORY "${_ca_src}"
             DEPENDS "${_ca_src}/Cargo.toml" "${_ca_src}/Cargo.lock" "${_ca_src}/build.rs" "${_ca_src}/http.c"
-                    "${_ca_src}/src/lib.rs" "${_ca_src}/src/backend.rs" "${_ca_src}/src/receipt.rs"
+                    "${_ca_src}/src/lib.rs" "${_ca_src}/src/backend.rs" "${_ca_src}/src/receipt.rs" "${_ca_src}/src/render.rs"
             VERBATIM)
         add_custom_target(clam_argon_build DEPENDS "${_ca_library}")
         add_library(clam_argon_native SHARED IMPORTED)

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import threading
@@ -93,6 +96,19 @@ ICS = b"\r\n".join(
 )
 
 
+def qr_png():
+    import qrcode
+
+    data = io.BytesIO()
+    qrcode.make("ARGON-QR-7391", box_size=8, border=4).save(data, format="PNG")
+    return data.getvalue()
+
+
+def visual_html():
+    encoded = base64.b64encode(qr_png()).decode()
+    return f'<h1>ORANGE PLANET</h1><img width="232" height="232" src="data:image/png;base64,{encoded}">'
+
+
 def message(invite):
     from email.message import EmailMessage
     from email.policy import SMTP
@@ -102,9 +118,7 @@ def message(invite):
     msg["To"] = "recipient@example.invalid"
     msg["Subject"] = "BBOuterMarker"
     msg.set_content("Meeting details")
-    msg.add_alternative(
-        "<html><body><h1>Meeting details</h1></body></html>", subtype="html"
-    )
+    msg.add_alternative(f"<html><body>{visual_html()}</body></html>", subtype="html")
     if invite:
         msg.add_attachment(
             ICS,
@@ -117,14 +131,98 @@ def message(invite):
 
 
 def office():
-    import io
     import docx
 
     doc = docx.Document()
-    doc.add_paragraph("Office document fixture")
+    doc.add_heading("ORANGE PLANET", 1)
+    doc.add_picture(io.BytesIO(qr_png()), width=docx.shared.Inches(2))
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+# Reference output from the Python Rosetta Squint port on the fixture PNGs.
+REFERENCES = {
+    "clippyshot": (
+        "bc3c1cc3c3c3c33c",
+        "0034340030000000",
+        "ff9f9fffffffffff",
+        "0f000f00000000",
+    ),
+    "email-render": (
+        "8303fcfcf80303fc",
+        "c0c8d0d000c00000",
+        "303f3f3fffffffff",
+        "0f000f00000000",
+    ),
+    "ics-ics-baby": (
+        "87f0f807f0f007f8",
+        "c878f04050504604",
+        "3f1f7f3f3f3f3fff",
+        "0f0000f0000000",
+    ),
+}
+
+
+def render_rules(engine, marker):
+    def make(name, buffer, **predicate):
+        return {
+            "id": "Visual:" + name,
+            "strings": {
+                "gate": {"buffer": "payload", "content": marker},
+                "answer": {"buffer": "render_" + buffer, **predicate},
+            },
+            "enrich": {
+                "when": "gate",
+                "tool": engine,
+                "input": "payload",
+                "as": "render_" + buffer,
+                "contract": "bytes",
+            },
+            "condition": "gate and answer",
+        }
+
+    rules = []
+    for kind, ref in zip(("phash", "dhash", "ahash", "chash"), REFERENCES[engine]):
+        options = {"binbits": 4} if kind == "chash" else {}
+        rules.append(make(kind, kind, hamming=ref, max_distance=0, **options))
+    near = f"{int(REFERENCES[engine][0], 16) ^ 1:016x}"
+    rules.append(make("near", "phash", hamming=near, max_distance=1))
+    rules.append(make("outside", "phash", hamming=near, max_distance=0))
+    rules.append(make("ocr", "ocr", content="ORANGE PLANET", nocase=True))
+    rules.append(make("qr", "qr", content="ARGON-QR-7391"))
+    rules.append(make("badqr", "qr", content="ARGON-QR-7392"))
+    rules.append(make("badocr", "ocr", content="TANGERINE SATURN"))
+    rules.append(make("badhash", "phash", hamming="ffffffffffffffff", max_distance=1))
+    return rules
+
+
+def daemon_alerts(binary, root, certs, rules, sample):
+    database = root / "db"
+    database.mkdir()
+    for rule in rules:
+        shutil.copy(rule, database)
+    config = root / "clamd.conf"
+    sock = root / "clamd.sock"
+    config.write_text(
+        f"Foreground yes\nLocalSocket {sock}\nDatabaseDirectory {database}\n"
+        f"CVDCertsDirectory {certs}\nMaxThreads 2\n"
+    )
+    daemon = subprocess.Popen([binary, "-c", config])
+    try:
+        for _ in range(200):
+            if sock.exists() or daemon.poll() is not None:
+                break
+            time.sleep(0.025)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(65)
+            conn.connect(str(sock))
+            conn.sendall(f"zALLMATCHSCAN {sample}\0".encode())
+            response = conn.makefile("rb").read().decode().rstrip("\0")
+            return response.split("\0")
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=10)
 
 
 @pytest.mark.parametrize(
@@ -169,6 +267,11 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
             "ics": ICS,
         }[case]
     )
+    if engine == "ics-ics-baby":
+        html = visual_html().replace(";", "\\;").replace(",", "\\,")
+        line = b"X-ALT-DESC;FMTTYPE=text/html:" + html.encode()
+        folded = b"\r\n ".join(line[i : i + 70] for i in range(0, len(line), 70))
+        source = source.replace(b"END:VEVENT", folded + b"\r\nEND:VEVENT")
     sample.write_bytes(source)
     db = tmp_path / "test.ldb"
     route = "Blastbox.Route.Local"
@@ -250,6 +353,12 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
             CLAMAV_ANALYSIS_BUDGET_MS="60000",
         ).items():
             monkeypatch.setenv(k, v)
+        if engine == "ics-ics-baby":
+            monkeypatch.delenv("CLAMAV_ARGON_ROUTE")
+            # Inline HTML changes ClamAV file classification. Gate on the original
+            # calendar bytes in Argon and verify the submitted input digest below.
+            args = args[:-2]
+        visual = engine in ("clippyshot", "ics-ics-baby") or case == "html"
         if engine == "email-convert":
             args.extend(["-d", "native-argon/examples/mail.argon"])
         else:
@@ -288,6 +397,15 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
                     ]
                 )
             )
+            if visual:
+                monkeypatch.setenv(
+                    "CLAMAV_ARGON_TESSERACT", shutil.which("tesseract") or ""
+                )
+                rule.write_text(
+                    json.dumps(
+                        json.loads(rule.read_text()) + render_rules(engine, marker)
+                    )
+                )
             args.extend(["-d", rule])
         miss = tmp_path / "miss"
         miss.write_bytes(
@@ -326,7 +444,6 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
 
         if engine in ("ics-ics-baby", "email-render", "clippyshot"):
             from PIL import Image
-            import io
 
             images = {key for key, item in artifacts.items() if item["kind"] == "image"}
             assert images
@@ -352,6 +469,15 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
                     assert set(capture["image_artifact_ids"]) <= images
         assert meta["input_sha256"] == hashlib.sha256(source).hexdigest()
         assert route not in proc.stdout
+        if visual:
+            hits = [
+                line.split("Visual.")[1].split(".")[0]
+                for line in proc.stdout.splitlines()
+                if "Visual." in line
+            ]
+            assert hits == ["phash", "dhash", "ahash", "chash", "near", "ocr", "qr"], (
+                hits
+            )
         if engine == "email-convert":
             assert proc.returncode == 1
             assert "Test.Child.UNOFFICIAL FOUND" in proc.stdout
@@ -359,6 +485,13 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
         else:
             assert proc.returncode == 1
             assert "Argon.Test.Report.UNOFFICIAL FOUND" in proc.stdout
+        if visual and os.environ.get("CALLOUT_CLAMD"):
+            rules = [rule] if engine == "ics-ics-baby" else [db, rule]
+            replies = daemon_alerts(
+                os.environ["CALLOUT_CLAMD"], tmp_path, certs, rules, sample
+            )
+            assert replies == proc.stdout.splitlines(), replies
+            assert len(store.list()) == 2
         if engine == "email-convert":
             # Without any .argon rule the route still scans the returned file.
             standalone = args[:-2]

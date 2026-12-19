@@ -85,14 +85,37 @@ Blastbox.Route.Pdf;Target:0;0;0:255044462d
 
 Only the selected Blastbox.Route.* rule becomes silent. With routing disabled this database entry is an ordinary detection. Install it together with the route configuration. A match submits the current layer even if no .argon rule qualifies. Use the LDB expression to control submission. Matching Argon rules share that request and evaluate the verified result. Without Argon rules ClamAV still rescans verified child files. A miss blocks enrichment while local rules continue. Child scans cannot submit again. The engine supports one configured route and one dispatcher key per load.
 
+### Matching rendered PNGs
+
+ClippyShot, email-render and ics-ics-baby can return signed metadata listing rendered PNG artifacts. A gated rule requests one derived buffer through its enrichment alias. The scanner fetches images only when a qualifying rule requests one of the following buffers.
+
+| Alias | Value | Matching |
+| --- | --- | --- |
+| `render_phash` | Rosetta Squint 8×8 perceptual hash | Hamming distance |
+| `render_dhash` | 8×8 horizontal difference hash | Hamming distance |
+| `render_ahash` | 8×8 average hash | Hamming distance |
+| `render_chash` | Color hash with four bits per bin | Hamming distance with `"binbits": 4` |
+| `render_ocr` | English Tesseract text per image | Content or regex |
+| `render_qr` | Decoded bytes per QR code | Content or regex |
+
+The [sample rules](examples/render.argon) use the synthetic HTML mail fixture. They share one email-render job. The hash reference is a test value. Use a reference from the same rendering profile for real rules. For calendars with rich HTML, an Argon gate on the original BEGIN:VCALENDAR bytes worked in cases where ClamAV's ordinary LDB scan missed the calendar.
+
+For OCR rules, set `CLAMAV_ARGON_TESSERACT` to an absolute executable path at database load. Install English language data. Rust starts Tesseract locally as the scanner user with a cleared environment, one OpenMP thread and sparse-text segmentation. The process receives grayscale pixels via an anonymous file. Its runtime counts against the enrichment deadline. Configure the timeout to cover both cold worker startup and analysis of all requested images. The integration tests use 55 seconds per call.
+
+The adapter verifies the dispatcher receipt and metadata first, then checks the size and SHA-256 of every fetched image. It decodes each PNG once and computes only the requested features. Each hash is passed to Argon as a hexadecimal string. Each page and QR payload is evaluated independently. A rule emits at most one alert per layer. QR data stays local and URLs are never followed.
+
+A response can contain up to 16 processed images, 12 million pixels per image, 8192 pixels per dimension and 32 million pixels total. Image bytes and derived buffers consume the existing shared byte budget. Missing images, invalid PNGs, digest failures, OCR failures or exhausted budgets make enrichment incomplete. Local matches survive. In-process image operations check the deadline between operations.
+
 ### Local worker verification
 
-The opt-in suite uses pytest, Blastbox with host dependencies, python-docx, Pillow, Docker and gVisor. Run it from the source root. Select a subset with pytest's `-k` option, e.g. `-k email-render`. Each case requires only its own local worker image.
+The opt-in suite uses pytest, Blastbox with host dependencies, python-docx, Pillow, qrcode, English Tesseract on PATH, Docker and gVisor. Run it from the source root. Select a subset with pytest's `-k` option, e.g. `-k email-render`. Each case requires only its own local worker image.
 
 ~~~sh
 CALLOUT_CLAMSCAN=build/clamscan/clamscan CALLOUT_CERTS=certs \
   BLASTBOX_TEST_LOCAL_CALLOUT=1 python -m pytest -q native-argon/tests/test_workers.py
 ~~~
+
+Set `CALLOUT_CLAMD=build/clamd/clamd` alongside the variables above to repeat the three visual cases over a private Unix socket and compare ordered ALLMATCHSCAN alerts with clamscan.
 
 The fixture creates temporary keys, starts a loopback dispatcher with an in-memory job store, and requires runsc. Every case has a routing miss and a synthetic positive control. Each positive checks the submitted digest and a match against the signed response. These example rules test data flow and make no claims about maliciousness.
 
@@ -106,7 +129,7 @@ The fixture creates temporary keys, starts a loopback dispatcher with an in-memo
 | clippyshot-cold-worker:argon-gvisor | Generated DOCX, reported Office content type and verified page images |
 | violetsvg:argon-local | Static SVG inspection, reported width |
 
-Each case uses one configured engine. The test harness verifies the renderer's stored artifacts separately from the scanner's JSON match. Renderer screenshots are not automatically rescanned by ClamAV.
+Each case uses one configured engine. The visual cases compare all four hashes with Python Rosetta Squint references and exercise OCR, QR, one-bit thresholds and negative controls. The test harness independently checks the stored image digests and capture roles.
 
 The two local test images can be built from the existing ClippyShot image and a VioletSVG checkout. The ClippyShot configuration below is specific to an isolated runsc worker. The VioletSVG test adapter uses only the static analysis API from revision `097d86e`. It runs inside the worker, with no JavaScript execution or image hashing. The scanner calls Rust and libcurl directly.
 

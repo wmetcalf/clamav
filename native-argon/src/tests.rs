@@ -10,7 +10,7 @@ const LOCAL: &str = include_str!("../examples/local.argon");
 fn configured() -> Database {
     Database {
         backend: Some(Backend {
-            pin: None, route: false, engine: "titanarum".into(), endpoint: "http://127.0.0.1:1".into(), direct: true,
+            tesseract: None, pin: None, route: false, engine: "titanarum".into(), endpoint: "http://127.0.0.1:1".into(), direct: true,
             token: CString::new("test").unwrap(), connect: 300, request: 500, poll: 20,
         }),
         ..Default::default()
@@ -29,7 +29,7 @@ fn database_load_is_atomic() {
     assert!(db.load(&HTTP.replace("titanarum", "other")).is_err());
     assert_eq!(db.names.len(), 1);
     let mut result = empty();
-    db.scan(b"CLAM-ARGON-LOCAL-MARKER", true, end(), &mut result, || panic!()).unwrap();
+    db.scan(b"CLAM-ARGON-LOCAL-MARKER", true, end(), &mut result, |_| panic!()).unwrap();
     assert_eq!(result.nhits, 1);
     assert_eq!(result.hits[0], db.names["Test:LocalMarker"].as_ptr());
 }
@@ -40,7 +40,7 @@ fn no_call_on_miss_or_returned_child() {
     db.load(HTTP).unwrap();
     for (payload, allowed) in [("plain", true), ("ARGON-EXTRACT-ME", false)] {
         let mut result = empty();
-        db.scan(payload.as_bytes(), allowed, end(), &mut result, || panic!()).unwrap();
+        db.scan(payload.as_bytes(), allowed, end(), &mut result, |_| panic!()).unwrap();
         assert_eq!((result.nhits, result.called), (0, 0));
     }
 }
@@ -52,7 +52,7 @@ fn combines_structured_and_byte_matches_in_one_fetch() {
     for (brand, hits) in [("Example Bank", 2), ("Other", 1)] {
         let calls = Cell::new(0);
         let mut view = empty();
-        db.scan(b"ARGON-EXTRACT-ME", true, end(), &mut view, || {
+        db.scan(b"ARGON-EXTRACT-ME", true, end(), &mut view, |_| {
             calls.set(calls.get()+1);
             let mut out = Output::new(MAX, 8);
             out.report(json!({"document":{"brand":brand}}))?;
@@ -68,7 +68,7 @@ fn blastbox_payload_and_failed_resume() {
     let mut db = configured();
     db.load(JOB).unwrap();
     let mut view = empty();
-    db.scan(b"%PDF-1.7", true, end(), &mut view, || {
+    db.scan(b"%PDF-1.7", true, end(), &mut view, |_| {
         let mut out = Output::new(MAX, 8);
         out.report(json!({"metadata":{"fields":{"doc_title":"Invoice"}}}))?;
         out.buffer("text", b"password".to_vec())?;
@@ -76,7 +76,7 @@ fn blastbox_payload_and_failed_resume() {
     }).unwrap();
     assert_eq!(view.nhits, 1);
     let mut bad = empty();
-    assert!(db.scan(b"%PDF-1.7", true, end(), &mut bad, || Ok(Output::new(MAX, 8))).is_err());
+    assert!(db.scan(b"%PDF-1.7", true, end(), &mut bad, |_| Ok(Output::new(MAX, 8))).is_err());
     assert_eq!(bad.nhits, 0);
 }
 
@@ -87,7 +87,7 @@ fn deadline_and_independent_raw_detection() {
     db.load(LOCAL).unwrap();
     let mut view = empty();
     let res = db.scan(b"ARGON-EXTRACT-ME CLAM-ARGON-LOCAL-MARKER", true, Instant::now(),
-                      &mut view, || panic!());
+                      &mut view, |_| panic!());
     assert!(matches!(res, Err(Error::Timeout)));
     assert_eq!(view.nhits, 1);
 }
@@ -189,7 +189,7 @@ fn blastbox_job_round_trip() {
     db.load(JOB).unwrap();
     let mut view = empty();
     let deadline = end();
-    db.scan(input, true, deadline, &mut view, || api.fetch(input, true, deadline, MAX, 8)).unwrap();
+    db.scan(input, true, deadline, &mut view, |_| api.fetch(input, true, deadline, MAX, 8, &HashSet::new())).unwrap();
     server.join().unwrap();
     assert_eq!((view.nhits, view.nfiles), (1, 1));
     unsafe {
@@ -208,7 +208,7 @@ fn bad_digest_malformed_base64_and_exhausted_budget_fail() {
         let reply = json!({"schema":"clam-analysis/1","engine":"titanarum","status":"ok","input_sha256":digest,
             "detections":[],"buffers":[{"name":"text","data_b64":text}],"files":[]});
         let (api, server) = fixture(vec![("POST / ", 200, reply.to_string())]);
-        assert!(api.fetch(input, false, end(), budget, 8).is_err());
+        assert!(api.fetch(input, false, end(), budget, 8, &HashSet::new()).is_err());
         server.join().unwrap();
     }
 }
@@ -248,8 +248,8 @@ fn mail_conversion_requires_the_declared_message_and_resumes_on_json() {
         db.load(rule).unwrap();
         let mut view = empty();
         let deadline = end();
-        let result = db.scan(input, true, deadline, &mut view, || {
-            db.backend.as_ref().unwrap().fetch(input, false, deadline, MAX, 8)
+        let result = db.scan(input, true, deadline, &mut view, |_| {
+            db.backend.as_ref().unwrap().fetch(input, false, deadline, MAX, 8, &HashSet::new())
         });
         server.join().unwrap();
         if count == 1 {
@@ -264,4 +264,75 @@ fn mail_conversion_requires_the_declared_message_and_resumes_on_json() {
             assert_eq!((view.nhits, view.nfiles), (0, 0));
         }
     }
+}
+
+#[test]
+fn rendered_png_limits_and_selective_analysis() {
+    use image::{DynamicImage, ImageFormat};
+    use std::io::Cursor;
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(64, 64).write_to(&mut png, ImageFormat::Png).unwrap();
+    let mut output = Output::new(MAX, 8);
+    let wanted = HashSet::from(["render_phash"]);
+    let mut budget = 4096;
+    assert!(render::analyze(b"invalid", &wanted, None, &mut budget, end(), &mut output).is_err());
+    let data = png.get_ref();
+    assert!(matches!(render::analyze(data, &wanted, None, &mut budget, Instant::now(), &mut output), Err(Error::Timeout)));
+    render::analyze(data, &wanted, None, &mut budget, end(), &mut output).unwrap();
+    assert_eq!(output.buffers, vec![("render_phash".into(), b"0000000000000000".to_vec())]);
+    assert_eq!(budget, 0);
+    assert!(matches!(render::analyze(data, &wanted, None, &mut budget, end(), &mut output), Err(Error::Limit)));
+}
+
+#[test]
+fn rendered_rules_are_opt_in_and_isolate_each_page() {
+    let rule = json!([{
+        "id":"Test:Split", "strings":{
+            "gate":{"buffer":"payload","content":"Office"},
+            "text":{"buffer":"render_ocr","content":"Orange planet"}
+        },
+        "enrich":{"when":"gate","input":"payload","tool":"clippyshot","as":"render_ocr","contract":"bytes"},
+        "condition":"gate and text"
+    }]).to_string();
+    let mut db = configured();
+    let api = db.backend.as_mut().unwrap();
+    api.engine = "clippyshot".to_owned();
+    api.tesseract = Some("/bin/false".into());
+    assert!(db.load(&rule).is_err());
+    db.backend.as_mut().unwrap().direct = false;
+    db.load(&rule).unwrap();
+    let mut view = empty();
+    db.scan(b"Office", true, end(), &mut view, |wanted| {
+        assert_eq!(wanted, &HashSet::from(["render_ocr"]));
+        let mut out = Output::new(MAX, 8);
+        out.buffer("render_ocr", b"Orange ".to_vec())?;
+        out.buffer("render_ocr", b"planet".to_vec())?;
+        Ok(out)
+    }).unwrap();
+    assert_eq!((view.called, view.nhits), (1, 0));
+}
+
+#[test]
+fn reject_substituted_render_before_analysis() {
+    use sha2::{Digest, Sha256};
+    let input = b"Office";
+    let meta = json!({
+        "engine":"clippyshot", "input_sha256":format!("{:x}", Sha256::digest(input)),
+        "status":"ok", "warnings":[], "payload":{"_type":"record","fields":{}},
+        "artifacts":[{"kind":"image","id":"page1","bytes":7,
+                      "sha256":format!("{:x}",Sha256::digest(b"correct"))}]
+    });
+    let (pin, signed) = signed_metadata(&meta);
+    let (mut api, server) = fixture(vec![
+        ("POST /v1/jobs ", 202, json!({"job_id":"j1"}).to_string()),
+        ("GET /v1/jobs/j1?wait=", 200, json!({"job_id":"j1","engine":"clippyshot","status":"done","net_policy":"none"}).to_string()),
+        ("GET /v1/jobs/j1/metadata ", 200, meta.to_string()),
+        ("GET /v1/jobs/j1/attestation ", 200, signed),
+        ("GET /v1/jobs/j1/artifacts/page1 ", 200, "changed".into()),
+    ]);
+    api.engine = "clippyshot".into();
+    api.pin = Some(pin);
+    api.direct = false;
+    assert!(api.fetch(input, false, end(), MAX, 8, &HashSet::from(["render_qr"])).is_err());
+    server.join().unwrap();
 }

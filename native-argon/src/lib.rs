@@ -2,6 +2,7 @@
 //! Alert strings live in the engine. Output bytes live until ca_result_free.
 mod backend;
 mod receipt;
+mod render;
 use argon_matrix::{apply_outputs, parse_ruleset, rule::InputSpec, Contract, Document, RuleSet};
 use backend::{Backend, Output};
 use std::collections::{HashMap, HashSet};
@@ -58,6 +59,13 @@ impl Database {
             if let Some(en) = &rule.enrich {
                 if self.backend.is_none() && backend.is_none() { backend = Some(Backend::load()?); }
                 let config = self.backend.as_ref().or(backend.as_ref()).ok_or(Error::Invalid)?;
+                if render::NAMES.contains(&en.as_buffer.as_str()) {
+                    check(!config.direct && matches!(en.contract, Contract::Bytes)
+                        && matches!(config.engine.as_str(), "email-render" | "ics-ics-baby" | "clippyshot"))?;
+                    if en.as_buffer == "render_ocr" {
+                        check(config.tesseract.as_ref().is_some_and(|p| p.is_absolute() && p.is_file()))?;
+                    }
+                }
                 check(en.tool == config.engine && matches!(&en.input, InputSpec::Buffer(s) if s == "payload"))?;
                 check(en.context.is_empty() && en.tools.is_empty() && en.as_buffer != "signals" &&
                       en.as_buffer != "payload" && en.outputs.len() <= 16)?;
@@ -79,7 +87,7 @@ impl Database {
     }
 
     fn scan<F>(&self, input: &[u8], allow: bool, end: Instant, result: &mut View, fetch: F) -> Result<()>
-    where F: FnOnce() -> Result<Output> {
+    where F: FnOnce(&HashSet<&str>) -> Result<Output> {
         let mut doc = Document::default();
         doc.push_bytes_buffer("payload", input.to_vec());
         for set in &self.plain {
@@ -103,7 +111,9 @@ impl Database {
         if pending.is_empty() && !self.routed() { return Ok(()); }
         backend::remaining(end)?;
         result.called = 1;
-        let out = fetch()?;
+        let wanted = pending.iter().map(|(_, req)| req.as_buffer.as_str())
+            .filter(|name| render::NAMES.contains(name)).collect();
+        let out = fetch(&wanted)?;
         let mut staged = Vec::new();
         for (set, req) in pending {
             backend::remaining(end)?;
@@ -116,7 +126,7 @@ impl Database {
                         if name != &req.as_buffer { continue; }
                         backend::remaining(end)?;
                         let mut part = resumed.clone();
-                        part.push_bytes_buffer(name.clone(), data.clone());
+                        render::attach(&mut part, name, data)?;
                         if !set.scan_checked(&part).map_err(|_| Error::Limit)?.is_empty() {
                             staged.push(req.rule_id.clone());
                             break;
@@ -129,7 +139,9 @@ impl Database {
                     apply_outputs(&mut resumed, &req, report).map_err(|_| Error::Invalid)?;
                     for (name, bytes) in &out.buffers {
                         check(name != &req.as_buffer)?;
-                        resumed.push_bytes_buffer(name.clone(), bytes.clone());
+                        if !render::NAMES.contains(&name.as_str()) {
+                            resumed.push_bytes_buffer(name.clone(), bytes.clone());
+                        }
                     }
                     if !set.scan_checked(&resumed).map_err(|_| Error::Limit)?.is_empty() {
                         staged.push(req.rule_id.clone());
@@ -232,9 +244,9 @@ pub unsafe extern "C" fn ca_scan(db: *const Database, data: *const u8, len: usiz
         let view = &mut *out;
         view.left = bytes;
         let allowed = db.can_enrich(allow);
-        db.scan(input, allowed, end, view, || {
+        db.scan(input, allowed, end, view, |wanted| {
             if calls == 0 { return Err(Error::Limit); }
-            db.backend.as_ref().ok_or(Error::Invalid)?.fetch(input, pdf != 0, end, bytes, files)
+            db.backend.as_ref().ok_or(Error::Invalid)?.fetch(input, pdf != 0, end, bytes, files, wanted)
         })
     })
 }

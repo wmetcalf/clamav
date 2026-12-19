@@ -360,7 +360,7 @@ fn projection_limits_and_reserved_names() {
 fn reject_partial_clippyshot_even_without_warning() {
     use sha2::{Digest, Sha256};
     let input = b"Office";
-    for (truncated, total) in [(true, 1), (false, 2)] {
+    for (truncated, total) in [(true, 1), (false, 2), (false, 1)] {
         let meta = json!({
             "engine":"clippyshot", "input_sha256":format!("{:x}", Sha256::digest(input)),
             "status":"ok", "warnings":[], "payload":{"_type":"record","fields":{},

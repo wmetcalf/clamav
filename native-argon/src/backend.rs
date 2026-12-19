@@ -175,13 +175,16 @@ impl Backend {
                 let fields = &v["payload"]["metadata"]["fields"];
                 let pages = fields["page_count_rendered"].as_u64().ok_or(Error::Invalid)?;
                 let total = fields["page_count_total"].as_u64().ok_or(Error::Invalid)?;
-                check(fields["truncated"] == false && total > 0 && pages <= total)?;
+                check(fields["truncated"] == false && (1..=16384).contains(&total) && pages <= total)?;
+                remaining(end)?;
                 // ClippyShot omits blank pages by default. The signed detailed
                 // report must account for every omission, including its index.
                 let mut seen = std::collections::HashSet::new();
                 if pages < total {
                     let detail: Value = serde_json::from_str(string(fields, "clippyshot_metadata")?)
                         .map_err(|_| Error::Invalid)?;
+                    Output::validate_tree(&detail)?;
+                    remaining(end)?;
                     let render = &detail["render"];
                     let blanks = list(render, "blank_pages")?;
                     check(render["truncated"] == false &&
@@ -192,21 +195,21 @@ impl Backend {
                         check(index > 0 && index <= total && seen.insert(index))?;
                     }
                 }
-                if !wanted.is_empty() {
-                    let nodes = list(&v["payload"], "children")?;
-                    check(nodes.len() as u64 == pages && pages <= 16)?;
-                    if pages == 0 {
-                        // The signed blank index set covers 1..=total.
-                        check(!artifacts.iter().any(|a| a["kind"] == "image"))?;
-                        all_blank = true;
-                    }
-                    let mut image_ids = std::collections::HashSet::new();
-                    for page in nodes {
-                        let index = page["index"].as_u64().ok_or(Error::Invalid)?;
-                        let key = string(&page["image"], "id")?;
-                        check(index > 0 && index <= total && seen.insert(index) && image_ids.insert(key) &&
-                              artifacts.iter().any(|a| a["kind"] == "image" && a["id"] == key))?;
-                    }
+                let nodes = list(&v["payload"], "children")?;
+                check(nodes.len() as u64 == pages && (wanted.is_empty() || pages <= 16))?;
+                let mut image_ids = std::collections::HashSet::new();
+                for artifact in artifacts.iter().filter(|a| a["kind"] == "image") {
+                    check(image_ids.insert(string(artifact, "id")?))?;
+                }
+                if pages == 0 {
+                    // The signed blank index set covers 1..=total.
+                    check(image_ids.is_empty())?;
+                    all_blank = true;
+                }
+                for page in nodes {
+                    let index = page["index"].as_u64().ok_or(Error::Invalid)?;
+                    let key = string(&page["image"], "id")?;
+                    check(index > 0 && index <= total && seen.insert(index) && image_ids.remove(key))?;
                 }
             }
             let mail = self.engine == "email-convert";
@@ -273,7 +276,7 @@ impl Output {
         Ok(())
     }
 
-    fn charge_json(&mut self, v: &Value) -> Result<()> {
+    fn validate_tree(v: &Value) -> Result<()> {
         // Bound the number and path length of nodes Argon will flatten.
         fn visit(v: &Value, left: &mut usize, depth: usize, path: usize) -> Result<()> {
             if *left == 0 || depth > 32 || path > 1024 { return Err(Error::Limit); }
@@ -285,7 +288,11 @@ impl Output {
             }
             Ok(())
         }
-        visit(v, &mut 16384, 0, 0)?;
+        visit(v, &mut 16384, 0, 0)
+    }
+
+    fn charge_json(&mut self, v: &Value) -> Result<()> {
+        Self::validate_tree(v)?;
         let n = serde_json::to_vec(v).map_err(|_| Error::Invalid)?.len();
         if n > 2 << 20 { return Err(Error::Limit); }
         self.charge(n)

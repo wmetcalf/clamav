@@ -77,7 +77,7 @@ The native Rust client requires an operator-pinned P-256 public key in PEM forma
 
 ### Silent LDB routing
 
-Set CLAMAV_ARGON_ROUTE to the exact unsigned local LDB name before database load, for example Blastbox.Route.Pdf. Supply the name as written in the file without ClamAV’s .UNOFFICIAL suffix.
+Leave CLAMAV_ARGON_ROUTE unset to disable routing. An empty value is invalid. This setting applies to every engine compiled in the process. Set CLAMAV_ARGON_ROUTE to the exact unsigned local LDB name before database load, for example Blastbox.Route.Pdf. Supply the name as written in the file without ClamAV’s .UNOFFICIAL suffix.
 
 ~~~text
 Blastbox.Route.Pdf;Target:0;0;0:255044462d

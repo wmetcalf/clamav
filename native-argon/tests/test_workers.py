@@ -145,6 +145,12 @@ def office(blank=False):
 
 # Reference output from the Python Rosetta Squint port on the fixture PNGs.
 REFERENCES = {
+    "blank-docx": (
+        "bc3c3cc3c3c3c3c1",
+        "2034300020000000",
+        "bf8f9fffffffffff",
+        "0f000f00000000",
+    ),
     "clippyshot": (
         "bc3c1cc3c3c3c33c",
         "0034340030000000",
@@ -166,7 +172,9 @@ REFERENCES = {
 }
 
 
-def render_rules(engine, marker):
+def render_rules(engine, marker, case):
+    refs = REFERENCES["blank-docx" if case == "blank-docx" else engine]
+
     def make(name, buffer, **predicate):
         return {
             "id": "Visual:" + name,
@@ -185,10 +193,10 @@ def render_rules(engine, marker):
         }
 
     rules = []
-    for kind, ref in zip(("phash", "dhash", "ahash", "chash"), REFERENCES[engine]):
+    for kind, ref in zip(("phash", "dhash", "ahash", "chash"), refs):
         options = {"binbits": 4} if kind == "chash" else {}
         rules.append(make(kind, kind, hamming=ref, max_distance=0, **options))
-    near = f"{int(REFERENCES[engine][0], 16) ^ 1:016x}"
+    near = f"{int(refs[0], 16) ^ 1:016x}"
     rules.append(make("near", "phash", hamming=near, max_distance=1))
     rules.append(make("outside", "phash", hamming=near, max_distance=0))
     rules.append(make("ocr", "ocr", content="ORANGE PLANET", nocase=True))
@@ -239,6 +247,7 @@ def daemon_alerts(binary, root, certs, rules, sample):
         ("ics-ics-baby", "ics"),
         ("violetsvg", "svg"),
         ("clippyshot", "docx"),
+        ("clippyshot", "blank-docx"),
         ("redtusk", "docx"),
     ],
 )
@@ -257,8 +266,8 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
     certs = Path(os.environ["CALLOUT_CERTS"]).resolve(strict=True)
     sample = tmp_path / "input"
     source = (
-        office(blank=engine == "clippyshot")
-        if case == "docx"
+        office(blank=case == "blank-docx")
+        if case in ("docx", "blank-docx")
         else {
             "quoted": SOURCE,
             "eml": SOURCE[1:-1].replace(b'""', b'"'),
@@ -281,12 +290,13 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
         "svg": "<svg",
         "pdf": "%PDF-",
         "docx": "PK",
+        "blank-docx": "PK",
         "ics": "BEGIN:VCALENDAR",
         "html": "From: sender@",
         "invite": "From: sender@",
     }.get(case, "BBOuterMarker")
     pattern = (
-        "0:" if case in ("svg", "pdf", "docx", "ics", "html", "invite") else ""
+        "0:" if case in ("svg", "pdf", "docx", "blank-docx", "ics", "html", "invite") else ""
     ) + marker.encode().hex()
     db.write_text(f"{route};Target:0;0;{pattern}\n")
     if engine == "email-convert":
@@ -376,7 +386,7 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
                 field, value = "report.metadata.fields.method", "REQUEST"
             if case == "svg":
                 field, value = "report.fields.width", "127"
-            if case == "docx":
+            if case in ("docx", "blank-docx"):
                 field, value = "report.content_type", "wordprocessingml"
             rule.write_text(
                 json.dumps(
@@ -405,7 +415,7 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
                 )
                 rule.write_text(
                     json.dumps(
-                        json.loads(rule.read_text()) + render_rules(engine, marker)
+                        json.loads(rule.read_text()) + render_rules(engine, marker, case)
                     )
                 )
             args.extend(["-d", rule])
@@ -453,7 +463,7 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
 
             images = {key for key, item in artifacts.items() if item["kind"] == "image"}
             assert images
-            if engine == "clippyshot":
+            if case == "blank-docx":
                 fields = meta["payload"]["metadata"]["fields"]
                 assert fields["page_count_total"] == 2 and fields["page_count_rendered"] == 1
                 assert json.loads(fields["clippyshot_metadata"])["render"]["blank_pages"] == [1]

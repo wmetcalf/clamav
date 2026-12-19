@@ -170,11 +170,12 @@ impl Backend {
             output.report(v["payload"].clone())?;
             let mut ids = std::collections::HashSet::new();
             let artifacts = list(&v, "artifacts")?;
+            let mut all_blank = false;
             if self.engine == "clippyshot" {
                 let fields = &v["payload"]["metadata"]["fields"];
                 let pages = fields["page_count_rendered"].as_u64().ok_or(Error::Invalid)?;
                 let total = fields["page_count_total"].as_u64().ok_or(Error::Invalid)?;
-                check(fields["truncated"] == false && pages <= total)?;
+                check(fields["truncated"] == false && total > 0 && pages <= total)?;
                 // ClippyShot omits blank pages by default. The signed detailed
                 // report must account for every omission, including its index.
                 let mut seen = std::collections::HashSet::new();
@@ -194,6 +195,11 @@ impl Backend {
                 if !wanted.is_empty() {
                     let nodes = list(&v["payload"], "children")?;
                     check(nodes.len() as u64 == pages && pages <= 16)?;
+                    if pages == 0 {
+                        // The signed blank index set covers 1..=total.
+                        check(!artifacts.iter().any(|a| a["kind"] == "image"))?;
+                        all_blank = true;
+                    }
                     let mut image_ids = std::collections::HashSet::new();
                     for page in nodes {
                         let index = page["index"].as_u64().ok_or(Error::Invalid)?;
@@ -241,7 +247,7 @@ impl Backend {
                 } else if kind == "script" { output.buffer("script", data)?; }
                 else { output.child(artifact, data, &digest)?; }
             }
-            check(wanted.is_empty() || images > 0)?;
+            check(wanted.is_empty() || images > 0 || all_blank)?;
         }
         remaining(end)?;
         Ok(output)

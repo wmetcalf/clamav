@@ -49,3 +49,12 @@ status=0
     -d "$tmp/linked.ldb" "$tmp/local" >"$tmp/stale" 2>&1 || status=$?
 test "$status" = 2
 grep -Fq 'Virus database is older' "$tmp/stale"
+
+# A directory containing only standalone rules has no CVD age.
+rm "$tmp/db/daily.cvd"
+cp native-argon/examples/local.argon "$tmp/db/"
+status=0
+"${1:-build/clamscan/clamscan}" --cvdcertsdir=certs --fail-if-cvd-older-than=1 \
+    -d "$tmp/linked.ldb" "$tmp/local" >"$tmp/rules-only" 2>&1 || status=$?
+test "$status" = 1
+grep -Fq 'Argon.Test.LocalMarker.UNOFFICIAL FOUND' "$tmp/rules-only"

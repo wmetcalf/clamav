@@ -381,3 +381,33 @@ fn reject_partial_clippyshot_even_without_warning() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn only_explicit_signed_blank_pages_can_omit_all_images() {
+    use sha2::{Digest, Sha256};
+    let input = b"Office";
+    for (total, blanks, valid) in [(1, vec![1], true), (0, vec![], false), (2, vec![1,1], false)] {
+        let detail = json!({"render":{"page_count_total":total,"page_count_rendered":0,
+            "truncated":false,"blank_pages_skipped":total,"blank_pages":blanks}});
+        let meta = json!({
+            "engine":"clippyshot","input_sha256":format!("{:x}",Sha256::digest(input)),
+            "status":"ok","warnings":[],"payload":{"_type":"record","fields":{},"children":[],
+                "metadata":{"fields":{"truncated":false,"page_count_total":total,
+                    "page_count_rendered":0,"clippyshot_metadata":detail.to_string()}}},
+            "artifacts":[]
+        });
+        let (pin, signed) = signed_metadata(&meta);
+        let (mut api, server) = fixture(vec![
+            ("POST /v1/jobs ", 202, json!({"job_id":"j1"}).to_string()),
+            ("GET /v1/jobs/j1?wait=", 200, json!({"job_id":"j1","engine":"clippyshot","status":"done","net_policy":"none"}).to_string()),
+            ("GET /v1/jobs/j1/metadata ", 200, meta.to_string()),
+            ("GET /v1/jobs/j1/attestation ", 200, signed),
+        ]);
+        api.engine = "clippyshot".into();
+        api.pin = Some(pin);
+        api.direct = false;
+        let result = api.fetch(input, false, end(), MAX, 8, &HashSet::from(["render_qr"]));
+        server.join().unwrap();
+        assert_eq!(result.is_ok(), valid);
+    }
+}

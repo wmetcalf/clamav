@@ -1822,6 +1822,9 @@ struct lsig_attrib {
 /* TODO: rework this */
 #ifdef HAVE_ANALYSIS_HOOK
 #include "analysis_hook.h"
+#ifdef HAVE_NATIVE_ARGON
+#include "native_argon.h"
+#endif
 static uint8_t external_action(const char *name)
 {
     if (!strcmp(name, "titanarum")) return AH_TITAN;
@@ -2255,6 +2258,19 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
     }
 
     tdb_initialized = true;
+#ifdef HAVE_NATIVE_ARGON
+    if (!bc_idx && !tdb.external && !tdb.handlertype && !(options & CL_DB_OFFICIAL)) {
+        const char *route = getenv("CLAMAV_ARGON_ROUTE");
+        if (route && !strcmp(route, virname) && !strncmp(route, "Blastbox.Route.", 15) && route[15]) {
+            if (ca_bind_route(&engine->argon_db) != 0) {
+                cli_errmsg("Cannot configure native Blastbox route\n");
+                status = CL_EMALFDB;
+                goto done;
+            }
+            tdb.external = AH_NATIVE;
+        }
+    }
+#endif
     if (tdb.external && (bc_idx || tdb.handlertype)) {
         cli_errmsg("External cannot be combined with bytecode or HandlerType\n");
         status = CL_EMALFDB;
@@ -4855,8 +4871,6 @@ static int cli_loadpwdb(FILE *fs, struct cl_engine *engine, unsigned int options
 static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, unsigned int *signo, unsigned int options, void *sign_verifier);
 
 #ifdef HAVE_NATIVE_ARGON
-#include "native_argon.h"
-
 /* JSON may span many lines. Read standalone databases as exact bytes. */
 static cl_error_t load_argon(FILE *fs, struct cl_engine *engine, unsigned int *signo, unsigned int options)
 {

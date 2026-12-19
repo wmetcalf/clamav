@@ -13,7 +13,7 @@
 
 /* BBH2 adds one action byte immediately after the BBH1 fixed header. */
 enum ah_action {
-    AH_TITAN = 1, AH_REDTUSK = 2, AH_WILLIAM = 4, AH_ARGON = 8, AH_PDF = 128
+    AH_TITAN = 1, AH_REDTUSK = 2, AH_WILLIAM = 4, AH_ARGON = 8, AH_NATIVE = 16, AH_PDF = 128
 };
 
 enum ah_status { AH_OK, AH_TIMEOUT, AH_ERROR, AH_LIMIT };

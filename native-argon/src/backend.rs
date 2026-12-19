@@ -14,6 +14,8 @@ extern "C" {
 }
 
 pub struct Backend {
+    pub pin: Option<crate::receipt::Pin>,
+    pub route: bool,
     pub engine: String,
     pub endpoint: String,
     pub direct: bool,
@@ -71,7 +73,14 @@ impl Backend {
               endpoint.bytes().all(|b| b.is_ascii_graphic() && !b"@?#\\".contains(&b)))?;
         let secret = env::var(key).map_err(|_| Error::Invalid)?;
         check(!secret.is_empty() && secret.len() <= 4096 && secret.bytes().all(|b| b.is_ascii_graphic()))?;
+        let route = env::var_os("CLAMAV_ARGON_ROUTE").is_some();
+        if route {
+            let name = env::var("CLAMAV_ARGON_ROUTE").map_err(|_| Error::Invalid)?;
+            check(!direct && name.starts_with("Blastbox.Route.") && name.len() > 15 && id(&name))?;
+        }
+        let pin = if direct { None } else { Some(crate::receipt::Pin::load()?) };
         Ok(Self {
+            pin, route,
             engine, endpoint, direct, token: CString::new(secret).map_err(|_| Error::Invalid)?,
             connect: setting("CLAMAV_ARGON_CONNECT_MS", 750)?,
             request: setting("CLAMAV_ARGON_REQUEST_MS", 5000)?,
@@ -144,7 +153,11 @@ impl Backend {
                     _ => return Err(Error::Invalid),
                 }
             }
-            let v = json(0, &format!("{path}/metadata"), 2 << 20)?;
+            let metadata = call(0, &format!("{path}/metadata"), 2 << 20)?;
+            let receipt = json(0, &format!("{path}/attestation"), 1 << 20)?;
+            self.pin.as_ref().ok_or(Error::Invalid)?.verify(
+                &receipt, jid, &self.engine, &digest, &sha(&metadata))?;
+            let v: Value = serde_json::from_slice(&metadata).map_err(|_| Error::Invalid)?;
             check(v["engine"] == self.engine.as_str() && v["input_sha256"] == digest.as_str() && v["status"] == "ok")?;
             for w in list(&v, "warnings")? {
                 let code = string(w, "code")?;

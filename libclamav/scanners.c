@@ -4847,6 +4847,9 @@ static cl_error_t native_argon_layer(cli_ctx *ctx, cli_file_t type)
     struct analysis_budget *b = ctx->analysis;
     size_t i;
     struct ca_view view = {0};
+    int routed = ctx->recursion_stack[ctx->recursion_level].external_pending & AH_NATIVE;
+    int mode = (b->in_child || b->failure) ? CA_LOCAL : (routed ? CA_ROUTED : CA_NORMAL);
+    if (!ca_needs_input(ctx->engine->argon_db, mode)) return CL_SUCCESS;
     cl_error_t ret = CL_SUCCESS;
     int64_t start = ah_now();
     int64_t allowance = b->remaining < b->call_ms ? b->remaining : b->call_ms;
@@ -4867,7 +4870,7 @@ static cl_error_t native_argon_layer(cli_ctx *ctx, cli_file_t type)
     if (now < start) return CL_ERROR;
     allowance -= now - start;
     int rc = ca_scan(ctx->engine->argon_db, input, length, type == CL_TYPE_PDF,
-                     !b->in_child && !b->failure, allowance > 0 ? (uint32_t)allowance : 0,
+                     mode, allowance > 0 ? (uint32_t)allowance : 0,
                      b->calls < 4 ? 4 - b->calls : 0, b->bytes, b->files, &view);
     int64_t finished = ah_now();
     if (view.called) {
@@ -5709,7 +5712,7 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     if (ctx->analysis && ctx->analysis->path && ctx->analysis->path[0] &&
         !ctx->analysis->in_child && !ctx->analysis->failure) {
         bool pdf = type == CL_TYPE_PDF && SCAN_PARSE_PDF && (DCONF_DOC & DOC_CONF_PDF);
-        uint8_t action = ctx->recursion_stack[ctx->recursion_level].external_pending;
+        uint8_t action = ctx->recursion_stack[ctx->recursion_level].external_pending & ~AH_NATIVE;
         if (pdf && ctx->analysis->argon_gate) action |= AH_ARGON;
         if (!action && !(pdf && ctx->analysis->pdf_fallback)) goto done;
         /* Only the explicit legacy PDF fallback sends an unqualified BBH1 request. */

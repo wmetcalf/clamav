@@ -1,6 +1,7 @@
 //! Native ClamAV adapter. Handles are mutated only during database loading.
 //! Alert strings live in the engine. Output bytes live until ca_result_free.
 mod backend;
+mod receipt;
 use argon_matrix::{apply_outputs, parse_ruleset, rule::InputSpec, Contract, Document, RuleSet};
 use backend::{Backend, Output};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,14 @@ pub struct Database {
 }
 
 impl Database {
+    fn routed(&self) -> bool {
+        self.backend.as_ref().is_some_and(|b| b.route)
+    }
+
+    fn can_enrich(&self, mode: i32) -> bool {
+        if self.routed() { mode == 2 } else { mode == 1 && !self.gated.is_empty() }
+    }
+
     fn load(&mut self, source: &str) -> Result<usize> {
         fn assert_shareable<T: Send + Sync>() {}
         assert_shareable::<Database>();
@@ -79,7 +88,7 @@ impl Database {
                 result.local_hits = result.nhits;
             }
         }
-        if !allow || self.gated.is_empty() { return Ok(()); }
+        if !allow || (self.gated.is_empty() && !self.routed()) { return Ok(()); }
         let mut pending = Vec::new();
         for set in &self.gated {
             let out = set.scan_enriched_checked(&doc).map_err(|_| Error::Limit)?;
@@ -91,7 +100,7 @@ impl Database {
                 pending.push((set, req));
             }
         }
-        if pending.is_empty() { return Ok(()); }
+        if pending.is_empty() && !self.routed() { return Ok(()); }
         backend::remaining(end)?;
         result.called = 1;
         let out = fetch()?;
@@ -174,6 +183,25 @@ fn protect(f: impl FnOnce() -> Result<()>) -> i32 {
     }
 }
 
+/// Skip mapping and charging an unrelated layer when only routed rules exist.
+#[no_mangle]
+pub unsafe extern "C" fn ca_needs_input(db: *const Database, mode: i32) -> i32 {
+    let Some(db) = db.as_ref() else { return 0; };
+    i32::from(!db.plain.is_empty() || db.can_enrich(mode))
+}
+
+/// Bind one operator-selected local LDB rule during database loading.
+#[no_mangle]
+pub unsafe extern "C" fn ca_bind_route(handle: *mut *mut Database) -> i32 {
+    protect(|| {
+        check(!handle.is_null())?;
+        if (*handle).is_null() { *handle = Box::into_raw(Box::<Database>::default()); }
+        let db = &mut **handle;
+        if db.backend.is_none() { db.backend = Some(Backend::load()?); }
+        check(db.backend.as_ref().is_some_and(|b| b.route && !b.direct))
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ca_load(handle: *mut *mut Database, data: *const u8, len: usize, count: *mut u32) -> i32 {
     protect(|| {
@@ -203,7 +231,8 @@ pub unsafe extern "C" fn ca_scan(db: *const Database, data: *const u8, len: usiz
         let end = Instant::now() + Duration::from_millis(ms as u64);
         let view = &mut *out;
         view.left = bytes;
-        db.scan(input, allow != 0, end, view, || {
+        let allowed = db.can_enrich(allow);
+        db.scan(input, allowed, end, view, || {
             if calls == 0 { return Err(Error::Limit); }
             db.backend.as_ref().ok_or(Error::Invalid)?.fetch(input, pdf != 0, end, bytes, files)
         })

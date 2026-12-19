@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::time::Duration;
 use std::cell::Cell;
 
@@ -10,7 +10,7 @@ const LOCAL: &str = include_str!("../examples/local.argon");
 fn configured() -> Database {
     Database {
         backend: Some(Backend {
-            engine: "titanarum".into(), endpoint: "http://127.0.0.1:1".into(), direct: true,
+            pin: None, route: false, engine: "titanarum".into(), endpoint: "http://127.0.0.1:1".into(), direct: true,
             token: CString::new("test").unwrap(), connect: 300, request: 500, poll: 20,
         }),
         ..Default::default()
@@ -124,6 +124,44 @@ fn fixture(replies: Vec<(&'static str, u16, String)>) -> (Backend, std::thread::
     (backend, server)
 }
 
+fn signed_metadata(meta: &Value) -> (receipt::Pin, String) {
+    use base64::{engine::general_purpose::URL_SAFE, Engine};
+    use openssl::{ec::{EcGroup, EcKey}, hash::MessageDigest, nid::Nid, pkey::PKey, sign::Signer};
+    use sha2::{Digest, Sha256};
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+    let pin = receipt::Pin::parse(&key.public_key_to_pem().unwrap()).unwrap();
+    let id = format!("{:x}", Sha256::digest(key.public_key_to_der().unwrap()));
+    let doc = json!({"v":1, "alg":"ES256", "status":"done", "key_id":&id[..16],
+        "job_id":"j1", "engine":meta["engine"], "net_policy_effective":"none",
+        "input_sha256":meta["input_sha256"],
+        "metadata_sha256":format!("{:x}",Sha256::digest(meta.to_string()))});
+    let mut signer = Signer::new(MessageDigest::sha256(), &key).unwrap();
+    signer.update(&receipt::canonical(&doc).unwrap()).unwrap();
+    let signature = URL_SAFE.encode(signer.sign_to_vec().unwrap());
+    (pin, json!({"attestation":doc, "signature":signature}).to_string())
+}
+
+#[test]
+fn reject_unbound_or_modified_receipts() {
+    use sha2::{Digest, Sha256};
+    let meta = json!({"engine":"example","input_sha256":"a".repeat(64)});
+    let hash = format!("{:x}", Sha256::digest(meta.to_string()));
+    let input = meta["input_sha256"].as_str().unwrap();
+    let (pin, body) = signed_metadata(&meta);
+    let mut envelope: Value = serde_json::from_str(&body).unwrap();
+    pin.verify(&envelope, "j1", "example", input, &hash).unwrap();
+    assert!(pin.verify(&envelope, "other", "example", input, &hash).is_err());
+    assert!(pin.verify(&envelope, "j1", "other", input, &hash).is_err());
+    assert!(pin.verify(&envelope, "j1", "example", "other", &hash).is_err());
+    assert!(pin.verify(&envelope, "j1", "example", input, "other").is_err());
+    assert!(signed_metadata(&meta).0.verify(&envelope, "j1", "example", input, &hash).is_err());
+    envelope["attestation"]["host"] = json!("changed");
+    assert!(pin.verify(&envelope, "j1", "example", input, &hash).is_err());
+    assert_eq!(receipt::canonical(&json!({"z":"é😀","a":true})).unwrap(),
+               br#"{"a":true,"z":"\u00e9\ud83d\ude00"}"#);
+}
+
 #[test]
 fn blastbox_job_round_trip() {
     use sha2::{Digest, Sha256};
@@ -137,12 +175,15 @@ fn blastbox_job_round_trip() {
         "artifacts":[{"kind":"embedded_file","id":"file1","bytes":child.len(),
                       "sha256":format!("{:x}",Sha256::digest(child.as_bytes()))}]
     });
+    let (pin, signed) = signed_metadata(&meta);
     let (mut api, server) = fixture(vec![
         ("POST /v1/jobs ", 202, json!({"job_id":"j1"}).to_string()),
         ("GET /v1/jobs/j1?wait=", 200, json!({"job_id":"j1","engine":"titanarum","status":"done","net_policy":"none"}).to_string()),
         ("GET /v1/jobs/j1/metadata ", 200, meta.to_string()),
+        ("GET /v1/jobs/j1/attestation ", 200, signed),
         ("GET /v1/jobs/j1/artifacts/file1 ", 200, child.to_owned()),
     ]);
+    api.pin = Some(pin);
     api.direct = false;
     let mut db = configured();
     db.load(JOB).unwrap();
@@ -187,16 +228,19 @@ fn mail_conversion_requires_the_declared_message_and_resumes_on_json() {
             "artifacts":[{"kind":"file","id":"message-000001","path":"message-000001.eml",
                 "bytes":child.len(),"sha256":format!("{:x}",Sha256::digest(child.as_bytes()))}]
         });
+        let (pin, signed) = signed_metadata(&meta);
         let mut replies = vec![
             ("POST /v1/jobs ", 202, json!({"job_id":"j1"}).to_string()),
             ("GET /v1/jobs/j1?wait=", 200, json!({"job_id":"j1","engine":"email-convert",
                 "status":"done","net_policy":"none"}).to_string()),
             ("GET /v1/jobs/j1/metadata ", 200, meta.to_string()),
+            ("GET /v1/jobs/j1/attestation ", 200, signed),
         ];
         if count == 1 {
             replies.push(("GET /v1/jobs/j1/artifacts/message-000001 ", 200, child.to_owned()));
         }
         let (mut api, server) = fixture(replies);
+        api.pin = Some(pin);
         api.direct = false;
         api.engine = "email-convert".into();
         let mut db = Database::default();

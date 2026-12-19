@@ -31,6 +31,7 @@ Only load trusted rules. A matching gate can send the entire current layer, incl
 
 ```sh
 export CLAMAV_ARGON_ENGINE=titanarum
+export CLAMAV_ARGON_PIN=/etc/clamav/dispatcher-public.pem
 export CLAMAV_ARGON_BLASTBOX_URL=https://blastbox.example.org
 export CLAMAV_ANALYSIS_TIMEOUT_MS=15000 CLAMAV_ANALYSIS_BUDGET_MS=30000
 export CLAMAV_ARGON_CONNECT_MS=750 CLAMAV_ARGON_REQUEST_MS=5000 CLAMAV_ARGON_POLL_MS=250
@@ -72,7 +73,28 @@ POST multipart file, engine and net_policy=none to /v1/jobs. Poll the returned j
 
 The [mail fixture](examples/mail.argon) uses the email-convert engine. It looks for a synthetic marker in the original bytes and matches the first normalization in the returned JSON. For mail-convert/1 the declared message count must agree with the artifact list. Each message-NNNNNN.eml is fetched by ID, checked against the declared size and SHA-256, and passed back through ClamAV. The example detection is for testing only.
 
-The native client trusts the configured ingress for metadata and artifact digests. It currently lacks independent verification of the signed dispatcher receipt. Use a trusted local test ingress for this prototype.
+The native Rust client requires an operator-pinned P-256 public key in PEM format for Blastbox. Load the key from a trusted source before starting ClamAV. The verifier checks the ES256 signature over the canonical v1 attestation, the derived key ID, job ID, engine, input digest and exact metadata digest. It requires a completed job with effective network policy none. Missing or invalid receipts prevent use of the entire result. The direct HTTP contract uses its own transport and has no dispatcher receipt.
+
+### Silent LDB routing
+
+Set CLAMAV_ARGON_ROUTE to the exact unsigned local LDB name before database load, for example Blastbox.Route.Pdf. Supply the name as written in the file without ClamAV’s .UNOFFICIAL suffix.
+
+~~~text
+Blastbox.Route.Pdf;Target:0;0;0:255044462d
+~~~
+
+Only the selected Blastbox.Route.* rule becomes silent. With routing disabled this database entry is an ordinary detection. Install it together with the route configuration. A match submits the current layer even if no .argon rule qualifies. Use the LDB expression to control submission. Matching Argon rules share that request and evaluate the verified result. Without Argon rules ClamAV still rescans verified child files. A miss blocks enrichment while local rules continue. Child scans cannot submit again. The engine supports one configured route and one dispatcher key per load.
+
+### Local worker verification
+
+With Blastbox installed in a test environment, gVisor available, and local email-convert:dev, email-render:dev and titanarum-cold-worker:dev images, run from the source root:
+
+~~~sh
+CALLOUT_CLAMSCAN=build/clamscan/clamscan CALLOUT_CERTS=certs \
+  BLASTBOX_TEST_LOCAL_CALLOUT=1 python -m pytest -q native-argon/tests/test_workers.py
+~~~
+
+The fixture creates temporary keys and synthetic messages and PDFs, starts a loopback dispatcher with an in-memory job store, and requires runsc. Python is used for the test harness. The scanner calls Rust and libcurl directly.
 
 ## Limits and failure behavior
 

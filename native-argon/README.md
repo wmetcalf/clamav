@@ -4,13 +4,14 @@ This experimental Linux shared build loads standalone UTF-8 Argon Matrix databas
 
 ## Build and verify
 
-Install the usual ClamAV build dependencies, a current stable Rust toolchain, Cargo, and libcurl development files with MIME and TLS support. The first Cargo build needs access to the pinned Argon Matrix Git revision and crates.io or a prepopulated cache. This optional crate is outside ClamAV's vendored workspace. Transitive dependencies are currently unlocked.
+Install the usual ClamAV build dependencies, a current stable Rust toolchain, Cargo, and libcurl development files with MIME and TLS support. The first Cargo build needs access to the pinned Argon Matrix Git revision and crates.io or a prepopulated cache. This optional crate is outside ClamAV's vendored workspace. CMake uses the checked-in Cargo.lock with --locked.
 
 ```sh
 cmake -S . -B build -DENABLE_SHARED_LIB=ON -DENABLE_NATIVE_ARGON=ON
-cmake --build build --target clamscan -j4
-cargo test --manifest-path native-argon/Cargo.toml
+cmake --build build --target clamscan clamd -j4
+cargo test --locked --manifest-path native-argon/Cargo.toml
 sh native-argon/tests/smoke.sh build/clamscan/clamscan
+python3 native-argon/tests/daemon.py build/clamd/clamd
 ```
 
 The smoke test runs seven HTTP cases and starts a single-request loopback fixture. With all matches enabled, expect ExtractedText, Combined and LocalMarker. Only the returned child contains the LocalMarker string. For transport testing alone run `cc -std=c11 native-argon/tests/http.c -pthread -lcurl -o /tmp/argon-http && /tmp/argon-http`.
@@ -68,6 +69,10 @@ Each file carries kind (embedded or decoded), bytes, sha256 and data_b64. See th
 ### Blastbox
 
 POST multipart file, engine and net_policy=none to /v1/jobs. Poll the returned job ID until done and validate /metadata against the input digest and engine. The payload becomes the JSON root. Recognized extraction nodes produce text, ocr and qr buffers. Script artifacts become script buffers. Embedded files are fetched by artifact ID and verified before recursion.
+
+The [mail fixture](examples/mail.argon) uses the email-convert engine. It looks for a synthetic marker in the original bytes and matches the first normalization in the returned JSON. For mail-convert/1 the declared message count must agree with the artifact list. Each message-NNNNNN.eml is fetched by ID, checked against the declared size and SHA-256, and passed back through ClamAV. The example detection is for testing only.
+
+The native client trusts the configured ingress for metadata and artifact digests. It currently lacks independent verification of the signed dispatcher receipt. Use a trusted local test ingress for this prototype.
 
 ## Limits and failure behavior
 

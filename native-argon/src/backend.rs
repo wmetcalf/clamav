@@ -154,9 +154,25 @@ impl Backend {
             output.walk(&v["payload"])?;
             output.report(v["payload"].clone())?;
             let mut ids = std::collections::HashSet::new();
-            for artifact in list(&v, "artifacts")? {
+            let artifacts = list(&v, "artifacts")?;
+            let mail = self.engine == "email-convert";
+            if mail {
+                let fields = &v["payload"]["fields"];
+                check(fields["schema_version"] == "mail-convert/1"
+                    && fields["message_count"].as_u64() == Some(artifacts.len() as u64)
+                    && !artifacts.is_empty() && artifacts.len() <= files)?;
+            }
+            for artifact in artifacts {
                 let kind = string(artifact, "kind")?;
-                if !matches!(kind, "embedded_file" | "script") { continue; }
+                if mail {
+                    let key = string(artifact, "id")?;
+                    let number = key.strip_prefix("message-").ok_or(Error::Invalid)?;
+                    check(kind == "file" && number.len() == 6
+                        && number.bytes().all(|b| b.is_ascii_digit())
+                        && string(artifact, "path")? == format!("{key}.eml"))?;
+                } else if !matches!(kind, "embedded_file" | "script") {
+                    continue;
+                }
                 let key = string(artifact, "id")?;
                 check(id(key) && ids.insert(key))?;
                 let n = artifact["bytes"].as_u64().ok_or(Error::Invalid)?;

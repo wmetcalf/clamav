@@ -1,0 +1,11 @@
+[
+  {
+    "id": "Test:Mail",
+    "strings": {
+      "gate": {"buffer": "payload", "content": "BBOuterMarker"},
+      "result": {"path": "report.fields.normalizations[0]", "content": "csv_unwrap"}
+    },
+    "enrich": {"when": "gate", "tool": "email-convert", "input": "payload", "as": "report", "contract": "json"},
+    "condition": "gate and result"
+  }
+]

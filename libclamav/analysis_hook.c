@@ -116,17 +116,18 @@ int ah_exchange(int fd, uint8_t action, const uint8_t *input, uint32_t length, u
     out->nhits = hdr[53];
     out->nbuffers = hdr[54];
     out->nfiles = hdr[55];
+    unsigned i;
     uint32_t total = get32(hdr + 56);
     if (out->nhits > AH_MAX_HITS || out->nbuffers > AH_MAX_BUFFERS ||
         out->nfiles > files || total > bytes) return AH_LIMIT;
     if ((rc = transfer(fd, NULL, out->hits, out->nhits, end))) return rc;
-    for (unsigned i = 0; i < out->nhits; i++) {
+    for (i = 0; i < out->nhits; i++) {
         unsigned code = out->hits[i];
         if (!code || code > 3 || (seen & (1u << code))) return AH_ERROR;
         seen |= 1u << code;
     }
     if (total && !(out->storage = malloc(total))) return AH_ERROR;
-    for (unsigned i = 0; i < out->nbuffers + out->nfiles; i++) {
+    for (i = 0; i < out->nbuffers + out->nfiles; i++) {
         uint8_t desc[37];
         if ((rc = transfer(fd, NULL, desc, sizeof(desc), end))) return rc;
         uint32_t len = get32(desc + 1);

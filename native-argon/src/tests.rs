@@ -171,3 +171,53 @@ fn bad_digest_malformed_base64_and_exhausted_budget_fail() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn mail_conversion_requires_the_declared_message_and_resumes_on_json() {
+    use sha2::{Digest, Sha256};
+    let input = b"BBOuterMarker";
+    let child = "Subject: normalized email";
+    let rule = include_str!("../examples/mail.argon");
+    for count in [1, 2] {
+        let meta = json!({
+            "engine":"email-convert", "status":"ok", "warnings":[],
+            "input_sha256":format!("{:x}", Sha256::digest(input)),
+            "payload":{"_type":"record","fields":{"schema_version":"mail-convert/1",
+                "message_count":count,"normalizations":["csv_unwrap"]}},
+            "artifacts":[{"kind":"file","id":"message-000001","path":"message-000001.eml",
+                "bytes":child.len(),"sha256":format!("{:x}",Sha256::digest(child.as_bytes()))}]
+        });
+        let mut replies = vec![
+            ("POST /v1/jobs ", 202, json!({"job_id":"j1"}).to_string()),
+            ("GET /v1/jobs/j1?wait=", 200, json!({"job_id":"j1","engine":"email-convert",
+                "status":"done","net_policy":"none"}).to_string()),
+            ("GET /v1/jobs/j1/metadata ", 200, meta.to_string()),
+        ];
+        if count == 1 {
+            replies.push(("GET /v1/jobs/j1/artifacts/message-000001 ", 200, child.to_owned()));
+        }
+        let (mut api, server) = fixture(replies);
+        api.direct = false;
+        api.engine = "email-convert".into();
+        let mut db = Database::default();
+        db.backend = Some(api);
+        db.load(rule).unwrap();
+        let mut view = empty();
+        let deadline = end();
+        let result = db.scan(input, true, deadline, &mut view, || {
+            db.backend.as_ref().unwrap().fetch(input, false, deadline, MAX, 8)
+        });
+        server.join().unwrap();
+        if count == 1 {
+            result.unwrap();
+            assert_eq!((view.nhits, view.nfiles), (1, 1));
+            unsafe {
+                assert_eq!(slice::from_raw_parts(view.files[0], view.lengths[0]), child.as_bytes());
+                ca_result_free(&mut view);
+            }
+        } else {
+            assert!(result.is_err());
+            assert_eq!((view.nhits, view.nfiles), (0, 0));
+        }
+    }
+}

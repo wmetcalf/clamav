@@ -1020,6 +1020,11 @@ struct cl_settings *cl_engine_settings_copy(const struct cl_engine *engine)
         return NULL;
     }
 
+    settings->certs_directory = engine->certs_directory ? strdup(engine->certs_directory) : NULL;
+    if (engine->certs_directory && !settings->certs_directory) {
+        free(settings);
+        return NULL;
+    }
     settings->ac_only             = engine->ac_only;
     settings->ac_mindepth         = engine->ac_mindepth;
     settings->ac_maxdepth         = engine->ac_maxdepth;
@@ -1081,6 +1086,9 @@ cl_error_t cl_engine_settings_apply(struct cl_engine *engine, const struct cl_se
          (ENGINE_OPTIONS_ARGON_MATCHER | ENGINE_OPTIONS_ARGON_CONFIGURED | ENGINE_OPTIONS_OPTIMIZE_BM)))
         return CL_ESTATE;
 
+    if (settings->certs_directory &&
+        cl_engine_set_str(engine, CL_ENGINE_CVDCERTSDIR, settings->certs_directory) != CL_SUCCESS)
+        return CL_EMEM;
     engine->ac_only             = settings->ac_only;
     engine->ac_mindepth         = settings->ac_mindepth;
     engine->ac_maxdepth         = settings->ac_maxdepth;
@@ -1156,6 +1164,7 @@ cl_error_t cl_engine_settings_free(struct cl_settings *settings)
     if (!settings)
         return CL_ENULLARG;
 
+    free(settings->certs_directory);
     free(settings->tmpdir);
     free(settings->pua_cats);
     free(settings);

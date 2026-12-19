@@ -4758,6 +4758,7 @@ static cl_error_t analyze_layer(cli_ctx *ctx, uint8_t action)
         "Argon.PDF.QRLink.UNOFFICIAL", "Blastbox.PDF.ExecutableDropper.UNOFFICIAL"};
     static const char *const names[] = {NULL, "Text", "QR", "Script", "OCR"};
     struct analysis_budget *b = ctx->analysis;
+    unsigned i, j;
     struct ah_result result = {0};
     cl_error_t ret = CL_SUCCESS;
     int64_t start = ah_now();
@@ -4797,24 +4798,24 @@ static cl_error_t analyze_layer(cli_ctx *ctx, uint8_t action)
     if (ret != CL_SUCCESS) goto cleanup;
 
     /* The broker scored named buffers. Expose digests without logging content. */
-    for (unsigned i = 0; i < result.nbuffers; i++) {
+    for (i = 0; i < result.nbuffers; i++) {
         struct ah_item *buf = &result.buffers[i];
         b->bytes -= buf->length;
         if (SCAN_COLLECT_METADATA && ctx->this_layer_metadata_json) {
             char hex[65], key[48];
-            for (unsigned j = 0; j < 32; j++)
+            for (j = 0; j < 32; j++)
                 snprintf(hex + j * 2, 3, "%02x", (unsigned)buf->digest[j]);
             snprintf(key, sizeof(key), "Blastbox%sSHA256", names[buf->kind]);
             ret = cli_jsonstr(ctx->this_layer_metadata_json, key, hex);
             if (ret != CL_SUCCESS) goto cleanup;
         }
     }
-    for (unsigned i = 0; i < result.nhits; i++) {
+    for (i = 0; i < result.nhits; i++) {
         ret = cli_append_virus(ctx, alerts[result.hits[i]]);
         if (ret != CL_SUCCESS) goto cleanup;
     }
     b->files -= result.nfiles;
-    for (unsigned i = 0; i < result.nfiles; i++) {
+    for (i = 0; i < result.nfiles; i++) {
         struct ah_item *file = &result.files[i];
         b->bytes -= file->length;
         if (ctx->recursion_level + 1 >= ctx->recursion_stack_size) {
@@ -4844,6 +4845,7 @@ cleanup:
 static cl_error_t native_argon_layer(cli_ctx *ctx, cli_file_t type)
 {
     struct analysis_budget *b = ctx->analysis;
+    size_t i;
     struct ca_view view = {0};
     cl_error_t ret = CL_SUCCESS;
     int64_t start = ah_now();
@@ -4882,7 +4884,7 @@ static cl_error_t native_argon_layer(cli_ctx *ctx, cli_file_t type)
     if (rc) view.nhits = view.local_hits;
     if (rc && !b->failure)
         b->failure = rc == 1 ? CL_ETIMEOUT : (rc == 3 ? CL_EMAXSIZE : CL_ERROR);
-    for (size_t i = 0; i < view.nhits; ++i) {
+    for (i = 0; i < view.nhits; ++i) {
         ret = cli_append_virus(ctx, view.hits[i]);
         if (ret != CL_SUCCESS) goto done;
     }
@@ -4891,7 +4893,7 @@ static cl_error_t native_argon_layer(cli_ctx *ctx, cli_file_t type)
     if (ret != CL_SUCCESS) goto done;
     b->bytes = (uint32_t)view.left;
     b->files -= view.nfiles;
-    for (size_t i = 0; i < view.nfiles; ++i) {
+    for (i = 0; i < view.nfiles; ++i) {
         if (ctx->recursion_level + 1 >= ctx->recursion_stack_size) {
             ret = CL_EMAXREC;
             goto done;

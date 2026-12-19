@@ -418,6 +418,7 @@ struct cl_engine {
 };
 
 struct cl_settings {
+    char *certs_directory;
     /* don't store dboptions here; it needs to be provided to cl_load() and
      * can be optionally obtained with cl_engine_get() or from the original
      * settings stored by the application

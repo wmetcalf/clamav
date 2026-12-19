@@ -87,14 +87,51 @@ Only the selected Blastbox.Route.* rule becomes silent. With routing disabled th
 
 ### Local worker verification
 
-With Blastbox installed in a test environment, gVisor available, and local email-convert:dev, email-render:dev and titanarum-cold-worker:dev images, run from the source root:
+The opt-in suite uses pytest, Blastbox with host dependencies, python-docx, Pillow, Docker and gVisor. Run it from the source root. Select a subset with pytest's `-k` option, e.g. `-k email-render`. Each case requires only its own local worker image.
 
 ~~~sh
 CALLOUT_CLAMSCAN=build/clamscan/clamscan CALLOUT_CERTS=certs \
   BLASTBOX_TEST_LOCAL_CALLOUT=1 python -m pytest -q native-argon/tests/test_workers.py
 ~~~
 
-The fixture creates temporary keys and synthetic messages and PDFs, starts a loopback dispatcher with an in-memory job store, and requires runsc. Python is used for the test harness. The scanner calls Rust and libcurl directly.
+The fixture creates temporary keys, starts a loopback dispatcher with an in-memory job store, and requires runsc. Every case has a routing miss and a synthetic positive control. Each positive checks the submitted digest and a match against the signed response. These example rules test data flow and make no claims about maliciousness.
+
+| Worker image | Input and checks |
+| --- | --- |
+| email-convert:dev | Quoted EML, normalized child detection, first-match and wrong-key rejection |
+| email-render:dev | Plain and HTML mail, standalone ICS and a multipart invitation. Check image hashes, image integrity, calendar display and capture roles |
+| ics-ics-baby:dev | REQUEST event, preview PNG and Outlook-style PNG |
+| titanarum-cold-worker:dev | PDF at offset zero, signed report content type |
+| redtusk-burst-worker:agent | Generated DOCX, reported Office content type |
+| clippyshot-cold-worker:argon-gvisor | Generated DOCX, reported Office content type and verified page images |
+| violetsvg:argon-local | Static SVG inspection, reported width |
+
+Each case uses one configured engine. The test harness verifies the renderer's stored artifacts separately from the scanner's JSON match. Renderer screenshots are not automatically rescanned by ClamAV.
+
+The two local test images can be built from the existing ClippyShot image and a VioletSVG checkout. The ClippyShot configuration below is specific to an isolated runsc worker. The VioletSVG test adapter uses only the static analysis API from revision `097d86e`. It runs inside the worker, with no JavaScript execution or image hashing. The scanner calls Rust and libcurl directly.
+
+~~~sh
+docker build --pull=false --network=none -t clippyshot-cold-worker:argon-gvisor - <<'EOF'
+FROM clippyshot:seccomp-master
+ENV BLASTBOX_ENGINE=clippyshot.engine:ClippyShotEngine CLIPPYSHOT_SANDBOX=container CLIPPYSHOT_WARN_ON_INSECURE=1
+ENTRYPOINT ["/opt/clippyshot/bin/python","-m","blastbox.worker.cold"]
+CMD []
+EOF
+
+# Set VIOLET_SRC to the VioletSVG repository root. Use Python 3.12 on the worker architecture.
+context=$(mktemp -d)
+cp native-argon/tests/violet_worker.py "$VIOLET_SRC/violet_svg/violet_svg.py" "$context/"
+python3.12 -m pip download --only-binary=:all: -d "$context/wheels" beautifulsoup4 regex lxml
+docker build --pull=false --network=none -t violetsvg:argon-local -f - "$context" <<'EOF'
+FROM clippyshot-cold-worker:argon-gvisor
+USER root
+COPY wheels /wheels
+RUN /opt/clippyshot/bin/python -m pip install --no-index --find-links=/wheels beautifulsoup4 regex lxml
+COPY violet_svg.py violet_worker.py /opt/violet/
+ENV PYTHONPATH=/opt/violet BLASTBOX_ENGINE=violet_worker:VioletEngine OPENBLAS_NUM_THREADS=1
+USER clippy
+EOF
+~~~
 
 ## Limits and failure behavior
 

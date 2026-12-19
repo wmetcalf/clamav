@@ -83,7 +83,7 @@ Set CLAMAV_ARGON_ROUTE to the exact unsigned local LDB name before database load
 Blastbox.Route.Pdf;Target:0;0;0:255044462d
 ~~~
 
-Only the selected Blastbox.Route.* rule becomes silent. With routing disabled this database entry is an ordinary detection. Install it together with the route configuration. A match submits the current layer even if no .argon rule qualifies. Use the LDB expression to control submission. Matching Argon rules share that request and evaluate the verified result. Without Argon rules ClamAV still rescans verified child files. A miss blocks enrichment while local rules continue. Child scans cannot submit again. The engine supports one configured route and one dispatcher key per load.
+Only the selected Blastbox.Route.* rule becomes silent. With routing disabled this database entry is an ordinary detection. Install it together with the route configuration. A match submits the current layer even if no .argon rule qualifies. Use the LDB expression to control submission. Matching Argon rules share that request and evaluate the verified result. Without Argon rules ClamAV still rescans verified child files. A miss blocks enrichment while local rules continue. Child scans cannot submit again. The engine supports one configured route and one dispatcher key per load. A missing or duplicate configured route fails database loading or compilation.
 
 ### Matching rendered PNGs
 
@@ -104,7 +104,7 @@ For OCR rules, set `CLAMAV_ARGON_TESSERACT` to an absolute executable path at da
 
 The adapter verifies the dispatcher receipt and metadata first, then checks the size and SHA-256 of every fetched image. It decodes each PNG once and computes only the requested features. Each hash is passed to Argon as a hexadecimal string. Each page and QR payload is evaluated independently. A rule emits at most one alert per layer. QR data stays local and URLs are never followed.
 
-A response can contain up to 16 processed images, 12 million pixels per image, 8192 pixels per dimension and 32 million pixels total. Image bytes and derived buffers consume the existing shared byte budget. Missing images, invalid PNGs, digest failures, OCR failures or exhausted budgets make enrichment incomplete. Local matches survive. In-process image operations check the deadline between operations.
+A response can contain up to 16 processed images, 12 million pixels per image, 8192 pixels per dimension and 32 million pixels total. Image bytes and derived buffers consume the existing shared byte budget. ClippyShot reports must be complete and have matching total and rendered page counts. Missing images, invalid PNGs, digest failures, OCR failures or exhausted budgets make enrichment incomplete. Local matches survive. In-process image operations check the deadline between operations.
 
 ### Local worker verification
 
@@ -160,6 +160,6 @@ EOF
 
 Default call and cumulative analysis budgets are 750 and 2000 ms, capped at 60000 and 240000 ms. Connect, request and poll defaults are 750, 5000 and 250 ms, each configurable from 1 to 60000 ms. The smaller remaining deadline wins. Local matching and synchronous system DNS cannot be forcibly interrupted. Use an asynchronous-resolver libcurl build for bounded DNS. A timed-out Blastbox job may continue remotely.
 
-The adapter accepts up to 8 MiB per database and per input layer, 100000 rules including up to 128 gated rules, and 32 unique hits per layer. Each top-level scan allows four enrichment calls, eight returned children and 8 MiB of decoded results shared with any configured legacy hook. Each result allows 256 buffers up to 256 KiB each. Structured and signals trees are individually limited to 2 MiB, 16384 nodes and depth 32. HTTP bodies are bounded before decoding. Failed enrichment, oversized layers and malformed responses make an otherwise clean scan incomplete. Independent local alerts survive. Normal ClamAV early exits, trust decisions and small-layer skips still apply.
+The adapter accepts up to 8 MiB per database and per input layer, 100000 rules including up to 128 gated rules, and 32 unique hits per layer. Each top-level scan allows four enrichment calls, eight returned children and 8 MiB of decoded results shared with any configured legacy hook. Each result allows 256 buffers, including projections, with up to 256 KiB per byte buffer. Projections consume the shared byte budget and cannot use reserved render aliases. Structured and signals trees are individually limited to 2 MiB, 16384 nodes and depth 32. HTTP bodies are bounded before decoding. Failed enrichment, oversized layers and malformed responses make an otherwise clean scan incomplete. Independent local alerts survive. Normal ClamAV early exits, trust decisions and small-layer skips still apply.
 
 This implementation supports one backend per engine, one enrichment stage, and stateless rules. It excludes correlation state, extra context inputs, agent tools and packaged .argon entries inside archive databases.

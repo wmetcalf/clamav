@@ -411,6 +411,10 @@ def test_dispatch_and_rescan(local_worker, tmp_path, engine, case, monkeypatch):
         miss.write_bytes(
             b"BBOuterMarker" if engine == "titanarum" else b"ordinary example"
         )
+        if engine == "clippyshot":
+            missing = dict(os.environ, CLAMAV_ARGON_ROUTE="Blastbox.Route.Missing")
+            rejected = subprocess.run([*args, miss], env=missing, capture_output=True, timeout=10)
+            assert rejected.returncode == 2 and b"route was not loaded" in rejected.stderr
         subprocess.run([*args, miss], check=True, timeout=10)
         if engine == "email-convert":
             miss.write_bytes(b"x" * (9 << 20))

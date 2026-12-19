@@ -170,6 +170,15 @@ impl Backend {
             output.report(v["payload"].clone())?;
             let mut ids = std::collections::HashSet::new();
             let artifacts = list(&v, "artifacts")?;
+            if self.engine == "clippyshot" {
+                let fields = &v["payload"]["metadata"]["fields"];
+                let pages = fields["page_count_rendered"].as_u64().ok_or(Error::Invalid)?;
+                check(fields["truncated"] == false && pages > 0 &&
+                      fields["page_count_total"].as_u64() == Some(pages))?;
+                if !wanted.is_empty() {
+                    check(artifacts.iter().filter(|a| a["kind"] == "image").count() as u64 >= pages)?;
+                }
+            }
             let mail = self.engine == "email-convert";
             if mail {
                 let fields = &v["payload"]["fields"];

@@ -3,7 +3,7 @@
 mod backend;
 mod receipt;
 mod render;
-use argon_matrix::{apply_outputs, parse_ruleset, rule::InputSpec, Contract, Document, RuleSet};
+use argon_matrix::{enrich::{project_outputs, Projected}, parse_ruleset, rule::InputSpec, Contract, Document, RuleSet};
 use backend::{Backend, Output};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CString};
@@ -69,7 +69,8 @@ impl Database {
                 check(en.tool == config.engine && matches!(&en.input, InputSpec::Buffer(s) if s == "payload"))?;
                 check(en.context.is_empty() && en.tools.is_empty() && en.as_buffer != "signals" &&
                       en.as_buffer != "payload" && en.outputs.len() <= 16)?;
-                check(en.outputs.iter().all(|o| o.as_buffer != "payload" && o.as_buffer != "signals"))?;
+                check(en.outputs.iter().all(|o| o.as_buffer != "payload" && o.as_buffer != "signals" &&
+                    !render::NAMES.contains(&o.as_buffer.as_str())))?;
                 check(self.gated.len() + gated.len() < 128)?;
                 // Isolate gates: another rule's output must never satisfy a gate miss.
                 gated.push(RuleSet::compile(vec![rule]).map_err(|_| Error::Invalid)?);
@@ -114,6 +115,8 @@ impl Database {
         let wanted = pending.iter().map(|(_, req)| req.as_buffer.as_str())
             .filter(|name| render::NAMES.contains(name)).collect();
         let out = fetch(&wanted)?;
+        let mut left = out.left;
+        let mut buffers = out.buffers.len();
         let mut staged = Vec::new();
         for (set, req) in pending {
             backend::remaining(end)?;
@@ -136,7 +139,26 @@ impl Database {
                 Contract::Json => {
                     let report = out.report.as_ref().ok_or(Error::Invalid)?;
                     resumed.push_json_buffer(&req.as_buffer, report);
-                    apply_outputs(&mut resumed, &req, report).map_err(|_| Error::Invalid)?;
+                    // Resolve one projection at a time to bound transient decoded data.
+                    for projection in &req.outputs {
+                        for (name, value) in project_outputs(std::slice::from_ref(projection), report, &req.tool)
+                            .map_err(|_| Error::Invalid)? {
+                            buffers += 1;
+                            if buffers > 256 { return Err(Error::Limit); }
+                            match value {
+                                Projected::Bytes(bytes) => {
+                                    if bytes.len() > 262144 { return Err(Error::Limit); }
+                                    left = left.checked_sub(bytes.len()).ok_or(Error::Limit)?;
+                                    resumed.push_bytes_buffer(name, bytes);
+                                }
+                                Projected::Json(v) => {
+                                    let size = serde_json::to_vec(&v).map_err(|_| Error::Invalid)?.len();
+                                    left = left.checked_sub(size).ok_or(Error::Limit)?;
+                                    resumed.push_json_buffer(&name, &v);
+                                }
+                            }
+                        }
+                    }
                     for (name, bytes) in &out.buffers {
                         check(name != &req.as_buffer)?;
                         if !render::NAMES.contains(&name.as_str()) {
@@ -152,7 +174,7 @@ impl Database {
         backend::remaining(end)?;
         if result.nhits + staged.len() > 32 { return Err(Error::Limit); }
         for id in staged { result.add(self, &id)?; }
-        result.left = out.left;
+        result.left = left;
         result.nfiles = out.files.len();
         if !out.files.is_empty() {
             let owned = Box::new(out.files);

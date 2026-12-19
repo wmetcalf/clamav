@@ -2262,7 +2262,7 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
     if (!bc_idx && !tdb.external && !tdb.handlertype && !(options & CL_DB_OFFICIAL)) {
         const char *route = getenv("CLAMAV_ARGON_ROUTE");
         if (route && !strcmp(route, virname) && !strncmp(route, "Blastbox.Route.", 15) && route[15]) {
-            if (ca_bind_route(&engine->argon_db) != 0) {
+            if (engine->argon_route_bound || ca_bind_route(&engine->argon_db) != 0) {
                 cli_errmsg("Cannot configure native Blastbox route\n");
                 status = CL_EMALFDB;
                 goto done;
@@ -2330,6 +2330,9 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
         }
     }
 
+#ifdef HAVE_NATIVE_ARGON
+    if (tdb.external == AH_NATIVE) engine->argon_route_bound = true;
+#endif
     memcpy(&lsig->tdb, &tdb, sizeof(tdb));
 
     /* Increment signature counts */
@@ -4886,7 +4889,7 @@ static cl_error_t load_argon(FILE *fs, struct cl_engine *engine, unsigned int *s
         if (rc == CL_SUCCESS) {
             uint32_t count = 0;
             if (ca_load(engine ? &engine->argon_db : NULL, source, len, &count) != 0) {
-                cli_errmsg("Invalid .argon rules or missing/invalid enrichment settings\\n");
+                cli_errmsg("Invalid .argon rules or missing/invalid enrichment settings\n");
                 rc = CL_EMALFDB;
             } else if (signo) {
                 *signo += count;
@@ -6158,6 +6161,13 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
     if (!engine) {
         return CL_ENULLARG;
     }
+
+#ifdef HAVE_NATIVE_ARGON
+    if (getenv("CLAMAV_ARGON_ROUTE") && !engine->argon_route_bound) {
+        cli_errmsg("Configured native Blastbox route was not loaded\n");
+        return CL_EMALFDB;
+    }
+#endif
 
     /*
      * Pre-calculate number of "major" tasks to complete for the progress callback

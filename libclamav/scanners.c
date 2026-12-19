@@ -5133,8 +5133,8 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     // For this check, we don't care if the CL_SCAN_GENERAL_ALLMATCHES option is enabled, hence the `~`.
     if (!((ctx->options->general & ~CL_SCAN_GENERAL_ALLMATCHES) || (ctx->options->parse) || (ctx->options->heuristic) || (ctx->options->mail) || (ctx->options->dev))) {
         status = cli_scan_fmap(ctx, CL_TYPE_ANY, false, NULL, AC_SCAN_VIR, NULL);
-#ifdef HAVE_NATIVE_ARGON
-        if (status == CL_SUCCESS) status = run_native_argon(ctx, type);
+#ifdef HAVE_ANALYSIS_HOOK
+        if (status == CL_SUCCESS) goto finish_analysis;
 #endif
         // Raw mode skips file type parsers.
         goto done;
@@ -5702,6 +5702,7 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     }
 
 #ifdef HAVE_ANALYSIS_HOOK
+finish_analysis:
 #ifdef HAVE_NATIVE_ARGON
     ret = run_native_argon(ctx, type);
     if (ret != CL_SUCCESS) {

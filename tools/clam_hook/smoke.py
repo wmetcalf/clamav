@@ -38,7 +38,7 @@ def smoke(binary):
         trigger = 'Hook.Trigger;Engine:51-255,Target:0,External:titanarum;0&1;255044462d;'
         ldb.write_text(trigger + b'not in fixture'.hex() + '\n')
         address = str(folder/'broker.sock')
-        args = [binary, '-d', str(db), '-d', str(ldb), '--allmatch', '--no-summary', str(path)]
+        args = [binary, '--cvdcertsdir=' + str(Path(__file__).resolve().parents[2]/'certs'), '-d', str(db), '-d', str(ldb), '--allmatch', '--no-summary', str(path)]
         env = os.environ.copy()
         env.pop('CLAMAV_ANALYSIS_SOCKET', None)
 

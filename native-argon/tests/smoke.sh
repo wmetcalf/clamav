@@ -29,3 +29,13 @@ server=
 for name in ExtractedText Combined LocalMarker; do
     grep -Fq "Argon.Test.$name.UNOFFICIAL FOUND" "$tmp/output"
 done
+
+# The CVD age check must not suppress an explicitly supplied Argon database.
+printf CLAM-ARGON-LOCAL-MARKER >"$tmp/local"
+echo 'Test.Age;Target:0;0;434c414d2d4152474f4e' >"$tmp/age.ldb"
+status=0
+"${1:-build/clamscan/clamscan}" --cvdcertsdir=certs --fail-if-cvd-older-than=30 \
+    --allmatch -d "$tmp/age.ldb" -d native-argon/examples/local.argon "$tmp/local" >"$tmp/age" || status=$?
+test "$status" = 1
+grep -Fq 'Argon.Test.LocalMarker.UNOFFICIAL FOUND' "$tmp/age"
+grep -Fq 'Test.Age.UNOFFICIAL FOUND' "$tmp/age"

@@ -59,6 +59,8 @@ cmake -S . -B build -DENABLE_SHARED_LIB=ON -DENABLE_ANALYSIS_HOOK=ON
 cmake --build build --target clamscan -j4
 python3 tools/clam_hook/smoke.py "$PWD/build/clamscan/clamscan"
 (cd tools/clam_hook && python3 -m unittest -v)
+cc -Ilibclamav -Ibuild -Ibuild/libclamav tools/clam_hook/raw_scan.c -Lbuild/libclamav -Wl,-rpath,"$PWD/build/libclamav" -lclamav -o build/raw_scan
+build/raw_scan "$PWD/build/missing-broker.sock"
 ```
 
 The smoke test uses an inert PDF, a temporary local signature database and a synthetic broker. It checks disabled mode, two findings, child scanning and loss of the broker. Unit tests compile the actual wire codec and the scanner helper with test doubles. The binding test skips when argon_matrix is absent. The smoke test requires the built shared library and binary.

@@ -1,0 +1,15 @@
+[
+  {
+    "id": "phish:credential_language",
+    "strings": {
+      "verify": {"buffer":"text","content":"verify your account","nocase":true},
+      "pw": {"buffer":"text","content":"password","nocase":true}
+    },
+    "condition": "verify and pw"
+  },
+  {
+    "id": "phish:qr_link",
+    "strings": {"marker":{"buffer":"qr","content":"https://qr-test.invalid/"}},
+    "condition": "marker"
+  }
+]

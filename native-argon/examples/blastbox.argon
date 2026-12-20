@@ -1,0 +1,12 @@
+[
+  {
+    "id": "Test:InvoicePrompt",
+    "strings": {
+      "gate": {"buffer":"payload", "content":"%PDF-"},
+      "title": {"path":"report.metadata.fields.doc_title", "content":"Invoice"},
+      "prompt": {"buffer":"text", "content":"password", "nocase":true}
+    },
+    "enrich": {"when":"gate", "tool":"titanarum", "input":"payload", "as":"report", "contract":"json"},
+    "condition": "gate and title and prompt"
+  }
+]

@@ -114,6 +114,15 @@ option(ENABLE_SHARED_LIB
     "Build libclamav and/or libfreshclam shared libraries."
     ON)
 
+option(ENABLE_NATIVE_ARGON "Load .argon databases and enrich natively (Linux shared library)" OFF)
+option(ENABLE_ANALYSIS_HOOK "Linux PDF analysis via local Blastbox/Argon broker" OFF)
+if(ENABLE_NATIVE_ARGON)
+    set(ENABLE_ANALYSIS_HOOK ON)
+endif()
+if(ENABLE_ANALYSIS_HOOK AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT ENABLE_SHARED_LIB))
+    message(FATAL_ERROR "ENABLE_ANALYSIS_HOOK requires Linux and ENABLE_SHARED_LIB")
+endif()
+
 set(ARGON_MATCH_LIBRARY "" CACHE FILEPATH "Argon Matrix shared library")
 set(ARGON_MATCH_INCLUDE "" CACHE PATH "Directory containing argon_match.h")
 set(ARGON_VECTORSCAN_LIBRARY "" CACHE FILEPATH "Vectorscan library for Argon Matrix")

@@ -202,6 +202,7 @@ typedef struct cli_ctx_tag {
     bool argon_owns_scan_scratch; /* Set by the top-level scan that frees the shared arena. */
     struct hs_scratch *argon_scan_scratch;
     uint64_t argon_scratch_groups;
+    struct analysis_budget *analysis; /* borrowed from scan_common, NULL when disabled */
 } cli_ctx;
 
 typedef struct {
@@ -347,6 +348,9 @@ struct cl_engine {
     /* Database information from .info files */
     struct cli_dbinfo *dbinfo;
 
+    bool argon_route_bound;
+    struct ca_database *argon_db; /* Owned by this engine, never by the settings clone. */
+
     /* Signature counting, for progress callbacks */
     size_t num_total_signatures;
 
@@ -415,6 +419,7 @@ struct cl_engine {
 };
 
 struct cl_settings {
+    char *certs_directory;
     /* don't store dboptions here; it needs to be provided to cl_load() and
      * can be optionally obtained with cl_engine_get() or from the original
      * settings stored by the application

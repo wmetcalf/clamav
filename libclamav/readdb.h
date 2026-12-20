@@ -34,6 +34,12 @@
 
 #define MAX_LDB_SUBSIGS 64
 
+#ifdef HAVE_NATIVE_ARGON
+#define CLI_ARGON_EXT(ext) cli_strbcasestr(ext, ".argon")
+#else
+#define CLI_ARGON_EXT(ext) 0
+#endif
+
 struct cli_matcher;
 
 /* NOTE: We don't include .info in CLI_DBEXT because they are only used for
@@ -56,6 +62,7 @@ struct cli_matcher;
         cli_strbcasestr(ext, ".msu") ||  \
         cli_strbcasestr(ext, ".ndb") ||  \
         cli_strbcasestr(ext, ".ndu") ||  \
+        CLI_ARGON_EXT(ext) ||            \
         cli_strbcasestr(ext, ".ldb") ||  \
         cli_strbcasestr(ext, ".ldu") ||  \
         cli_strbcasestr(ext, ".sdb") ||  \
@@ -101,6 +108,7 @@ struct cli_matcher;
         cli_strbcasestr(ext, ".msu") ||  \
         cli_strbcasestr(ext, ".ndb") ||  \
         cli_strbcasestr(ext, ".ndu") ||  \
+        CLI_ARGON_EXT(ext) ||            \
         cli_strbcasestr(ext, ".ldb") ||  \
         cli_strbcasestr(ext, ".ldu") ||  \
         cli_strbcasestr(ext, ".sdb") ||  \

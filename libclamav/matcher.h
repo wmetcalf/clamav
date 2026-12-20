@@ -90,6 +90,7 @@ struct cli_lsig_tdb {
     char           *str;
     tdb_type_t     cnt[3];
     uint32_t       subsigs;
+    uint8_t        external; /* compiled External: action, zero for normal alerts */
 
     const uint32_t *target;
     const uint32_t *engine, *nos, *ep, *filesize;

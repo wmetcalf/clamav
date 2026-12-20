@@ -498,7 +498,8 @@ unsigned int countlines(const char *filename)
 cl_error_t check_if_cvd_outdated(const char *path, long long days)
 {
     cl_error_t status;
-    time_t cvd_age;
+    /* cl_cvdgetage leaves the output untouched for a rules-only directory. */
+    time_t cvd_age = 0;
 
     if ((status = cl_cvdgetage(path, &cvd_age)) != CL_SUCCESS) {
         logg(LOGG_ERROR, "%s\n", cl_strerror(status));

@@ -4724,6 +4724,205 @@ done:
     return status;
 }
 
+#ifdef HAVE_ANALYSIS_HOOK
+#include "analysis_hook.h"
+
+/* Shared by shallow copies of cli_ctx and owned by scan_common. */
+struct analysis_budget {
+    const char *path;
+    unsigned calls, files;
+    uint32_t bytes;
+    int64_t remaining, call_ms;
+    bool in_child, pdf_fallback, argon_gate;
+    cl_error_t failure;
+};
+
+/* Keep the per-call timeout representable by BBH1's unsigned 16-bit field. */
+static int64_t analysis_ms(const char *key, unsigned fallback, unsigned max_ms)
+{
+    const char *v = getenv(key);
+    unsigned value = 0;
+    if (!v) return fallback;
+    for (; *v; ++v) {
+        if (*v < '0' || *v > '9') return 0;
+        value = value * 10 + (unsigned)(*v - '0');
+        if (value > max_ms) return 0;
+    }
+    return value;
+}
+
+static cl_error_t analyze_layer(cli_ctx *ctx, uint8_t action)
+{
+    static const char *const alerts[] = {
+        NULL, "Argon.PDF.CredentialLanguage.UNOFFICIAL",
+        "Argon.PDF.QRLink.UNOFFICIAL", "Blastbox.PDF.ExecutableDropper.UNOFFICIAL"};
+    static const char *const names[] = {NULL, "Text", "QR", "Script", "OCR"};
+    struct analysis_budget *b = ctx->analysis;
+    unsigned i, j;
+    struct ah_result result = {0};
+    cl_error_t ret = CL_SUCCESS;
+    int64_t start = ah_now();
+    int64_t allowance = b->remaining < b->call_ms ? b->remaining : b->call_ms;
+    size_t length = ctx->fmap->len;
+    if (start < 0) return CL_ERROR;
+    if (b->calls >= 4) return CL_EMAXFILES;
+    if (length > AH_MAX_BYTES) return CL_EMAXSIZE;
+    if (ctx->time_limit.tv_sec) {
+        struct timeval tv;
+        if (gettimeofday(&tv, NULL)) return CL_ERROR;
+        int64_t left = ((int64_t)ctx->time_limit.tv_sec - tv.tv_sec) * 1000 +
+                       ((int64_t)ctx->time_limit.tv_usec - tv.tv_usec) / 1000;
+        if (left < allowance) allowance = left;
+    }
+    if (allowance <= 0) return CL_ETIMEOUT;
+    int64_t end = start + allowance;
+    b->calls++;
+    /* Nested slices may have a larger backing file. Send this layer only. */
+    const uint8_t *input = fmap_need_off_once(ctx->fmap, 0, length);
+    if (!input) return CL_EMAP;
+    int fd = ah_connect(b->path, end);
+    if (fd < 0) return ah_now() >= end ? CL_ETIMEOUT : CL_ERROR;
+    int rc = ah_exchange(fd, action, input, length, ctx->recursion_level, b->files, b->bytes, end, &result);
+    close(fd);
+    int64_t finished = ah_now();
+    if (finished < start || finished >= end || rc == AH_TIMEOUT) {
+        ret = CL_ETIMEOUT;
+        goto cleanup;
+    }
+    b->remaining -= finished - start;
+    if (rc != AH_OK) {
+        ret = rc == AH_LIMIT ? CL_EMAXSIZE : CL_ERROR;
+        goto cleanup;
+    }
+    ret = cli_checktimelimit(ctx);
+    if (ret != CL_SUCCESS) goto cleanup;
+
+    /* The broker scored named buffers. Expose digests without logging content. */
+    for (i = 0; i < result.nbuffers; i++) {
+        struct ah_item *buf = &result.buffers[i];
+        b->bytes -= buf->length;
+        if (SCAN_COLLECT_METADATA && ctx->this_layer_metadata_json) {
+            char hex[65], key[48];
+            for (j = 0; j < 32; j++)
+                snprintf(hex + j * 2, 3, "%02x", (unsigned)buf->digest[j]);
+            snprintf(key, sizeof(key), "Blastbox%sSHA256", names[buf->kind]);
+            ret = cli_jsonstr(ctx->this_layer_metadata_json, key, hex);
+            if (ret != CL_SUCCESS) goto cleanup;
+        }
+    }
+    for (i = 0; i < result.nhits; i++) {
+        ret = cli_append_virus(ctx, alerts[result.hits[i]]);
+        if (ret != CL_SUCCESS) goto cleanup;
+    }
+    b->files -= result.nfiles;
+    for (i = 0; i < result.nfiles; i++) {
+        struct ah_item *file = &result.files[i];
+        b->bytes -= file->length;
+        if (ctx->recursion_level + 1 >= ctx->recursion_stack_size) {
+            ret = CL_EMAXREC;
+            goto cleanup;
+        }
+        ret = cli_checklimits("analysis hook", ctx, file->length, 0, 0);
+        if (ret != CL_SUCCESS) goto cleanup;
+        b->in_child = true;
+        ret = cli_magic_scan_buff(file->data, file->length, ctx,
+                                  file->kind == 16 ? "embedded.bin" : "decoded.bin",
+                                  LAYER_ATTRIBUTES_NONE);
+        b->in_child = false;
+        if (ret != CL_SUCCESS) goto cleanup;
+        ret = cli_checktimelimit(ctx);
+        if (ret != CL_SUCCESS) goto cleanup;
+    }
+cleanup:
+    free(result.storage);
+    return ret;
+}
+#endif
+
+#ifdef HAVE_NATIVE_ARGON
+#include "native_argon.h"
+
+static cl_error_t native_argon_layer(cli_ctx *ctx, cli_file_t type)
+{
+    struct analysis_budget *b = ctx->analysis;
+    size_t i;
+    struct ca_view view = {0};
+    int routed = ctx->recursion_stack[ctx->recursion_level].external_pending & AH_NATIVE;
+    int mode = (b->in_child || b->failure) ? CA_LOCAL : (routed ? CA_ROUTED : CA_NORMAL);
+    if (!ca_needs_input(ctx->engine->argon_db, mode)) return CL_SUCCESS;
+    cl_error_t ret = CL_SUCCESS;
+    int64_t start = ah_now();
+    int64_t allowance = b->remaining < b->call_ms ? b->remaining : b->call_ms;
+    size_t length = ctx->fmap->len;
+    if (start < 0) return CL_ERROR;
+    if (length > AH_MAX_BYTES) return CL_EMAXSIZE;
+    if (ctx->time_limit.tv_sec) {
+        struct timeval tv;
+        if (gettimeofday(&tv, NULL)) return CL_ERROR;
+        int64_t left = ((int64_t)ctx->time_limit.tv_sec - tv.tv_sec) * 1000 +
+                       ((int64_t)ctx->time_limit.tv_usec - tv.tv_usec) / 1000;
+        if (left <= 0) return CL_ETIMEOUT;
+        if (left < allowance) allowance = left;
+    }
+    const uint8_t *input = fmap_need_off_once(ctx->fmap, 0, length);
+    if (!input) return CL_EMAP;
+    int64_t now = ah_now();
+    if (now < start) return CL_ERROR;
+    allowance -= now - start;
+    int rc = ca_scan(ctx->engine->argon_db, input, length, type == CL_TYPE_PDF,
+                     mode, allowance > 0 ? (uint32_t)allowance : 0,
+                     b->calls < 4 ? 4 - b->calls : 0, b->bytes, b->files, &view);
+    int64_t finished = ah_now();
+    if (view.called) {
+        b->calls++;
+        if (finished < now || finished - now >= allowance) rc = 1;
+        b->remaining -= finished - start;
+        if (b->remaining < 0) b->remaining = 0;
+    }
+    if (view.nhits > 32 || view.local_hits > view.nhits || view.nfiles > b->files || view.left > b->bytes) {
+        ret = CL_ERROR;
+        goto done;
+    }
+    /* Preserve independently matched raw signatures even if enrichment failed. */
+    if (rc) view.nhits = view.local_hits;
+    if (rc && !b->failure)
+        b->failure = rc == 1 ? CL_ETIMEOUT : (rc == 3 ? CL_EMAXSIZE : CL_ERROR);
+    for (i = 0; i < view.nhits; ++i) {
+        ret = cli_append_virus(ctx, view.hits[i]);
+        if (ret != CL_SUCCESS) goto done;
+    }
+    if (rc) goto done;
+    ret = cli_checktimelimit(ctx);
+    if (ret != CL_SUCCESS) goto done;
+    b->bytes = (uint32_t)view.left;
+    b->files -= view.nfiles;
+    for (i = 0; i < view.nfiles; ++i) {
+        if (ctx->recursion_level + 1 >= ctx->recursion_stack_size) {
+            ret = CL_EMAXREC;
+            goto done;
+        }
+        ret = cli_checklimits("Argon enrichment", ctx, view.lengths[i], 0, 0);
+        if (ret != CL_SUCCESS) goto done;
+        b->in_child = true;
+        ret = cli_magic_scan_buff(view.files[i], view.lengths[i], ctx, "argon-child.bin", LAYER_ATTRIBUTES_NONE);
+        b->in_child = false;
+        if (ret != CL_SUCCESS) goto done;
+    }
+done:
+    ca_result_free(&view);
+    return ret;
+}
+
+static cl_error_t run_native_argon(cli_ctx *ctx, cli_file_t type)
+{
+    if (!ctx->analysis || !ctx->engine->argon_db) return CL_SUCCESS;
+    cl_error_t ret = native_argon_layer(ctx, type);
+    if (ret == CL_VIRUS || ret == CL_VERIFIED || ret == CL_BREAK) return ret;
+    if (ret != CL_SUCCESS && !ctx->analysis->failure) ctx->analysis->failure = ret;
+    return CL_SUCCESS;
+}
+#endif
+
 cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
 {
     cl_error_t status = CL_SUCCESS;
@@ -4732,7 +4931,7 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     cl_error_t cache_check_result      = CL_VIRUS;
     cl_verdict_t verdict_at_this_level = CL_VERDICT_NOTHING_FOUND;
 
-    bool cache_enabled              = true;
+    bool cache_enabled              = (ctx->analysis == NULL);
     cli_file_t dettype              = CL_TYPE_ANY;
     uint8_t typercg                 = 1;
     bitset_t *old_hook_lsig_matches = NULL;
@@ -4934,7 +5133,10 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
     // For this check, we don't care if the CL_SCAN_GENERAL_ALLMATCHES option is enabled, hence the `~`.
     if (!((ctx->options->general & ~CL_SCAN_GENERAL_ALLMATCHES) || (ctx->options->parse) || (ctx->options->heuristic) || (ctx->options->mail) || (ctx->options->dev))) {
         status = cli_scan_fmap(ctx, CL_TYPE_ANY, false, NULL, AC_SCAN_VIR, NULL);
-        // It doesn't matter what was returned, always go to the end after this. Raw mode! No parsing files!
+#ifdef HAVE_ANALYSIS_HOOK
+        if (status == CL_SUCCESS) goto finish_analysis;
+#endif
+        // Raw mode skips file type parsers.
         goto done;
     }
 
@@ -5499,6 +5701,31 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
         goto done;
     }
 
+#ifdef HAVE_ANALYSIS_HOOK
+finish_analysis:
+#ifdef HAVE_NATIVE_ARGON
+    ret = run_native_argon(ctx, type);
+    if (ret != CL_SUCCESS) {
+        status = ret;
+        goto done;
+    }
+#endif
+    if (ctx->analysis && ctx->analysis->path && ctx->analysis->path[0] &&
+        !ctx->analysis->in_child && !ctx->analysis->failure) {
+        bool pdf = type == CL_TYPE_PDF && SCAN_PARSE_PDF && (DCONF_DOC & DOC_CONF_PDF);
+        uint8_t action = ctx->recursion_stack[ctx->recursion_level].external_pending & ~AH_NATIVE;
+        if (pdf && ctx->analysis->argon_gate) action |= AH_ARGON;
+        if (!action && !(pdf && ctx->analysis->pdf_fallback)) goto done;
+        /* Only the explicit legacy PDF fallback sends an unqualified BBH1 request. */
+        if (action && type == CL_TYPE_PDF) action |= AH_PDF;
+        ret = analyze_layer(ctx, action);
+        if (ret == CL_VIRUS || ret == CL_VERIFIED || ret == CL_BREAK)
+            status = ret;
+        else if (ret != CL_SUCCESS)
+            ctx->analysis->failure = ret;
+    }
+#endif
+
 done:
 
     // Filter the result from the parsers so we don't propagate non-fatal errors.
@@ -5624,7 +5851,7 @@ done:
      * so this may not actually cache if we exceeded limits earlier.
      * It will also check if caching is disabled.
      */
-    if ((CL_SUCCESS == status) &&
+    if (!ctx->analysis && (CL_SUCCESS == status) &&
         ((CL_VERDICT_TRUSTED == ctx->recursion_stack[ctx->recursion_level].verdict) ||
          (CL_VERDICT_NOTHING_FOUND == ctx->recursion_stack[ctx->recursion_level].verdict))) {
         // Also verify we have no weak indicators before adding to the clean cache.
@@ -5920,6 +6147,15 @@ static cl_error_t scan_common(
     cl_error_t ret;
 
     cli_ctx ctx = {0};
+#ifdef HAVE_ANALYSIS_HOOK
+    struct analysis_budget budget = {.path = getenv("CLAMAV_ANALYSIS_SOCKET"),
+                                     .files = AH_MAX_ITEMS, .bytes = AH_MAX_BYTES};
+    if ((engine && engine->argon_db) || (budget.path && budget.path[0])) {
+        budget.call_ms = analysis_ms("CLAMAV_ANALYSIS_TIMEOUT_MS", 750, 60000);
+        budget.remaining = analysis_ms("CLAMAV_ANALYSIS_BUDGET_MS", 2000, 240000);
+        ctx.analysis = &budget;
+    }
+#endif
 #ifdef HAVE_ARGON_VECTORSCAN
     ctx.argon_owns_scan_scratch = true;
 #endif
@@ -5948,6 +6184,17 @@ static cl_error_t scan_common(
     /* Initialize output variables */
     *verdict_out    = CL_VERDICT_NOTHING_FOUND;
     *last_alert_out = NULL;
+#ifdef HAVE_ANALYSIS_HOOK
+    if (ctx.analysis) {
+        const char *trigger = getenv("CLAMAV_ANALYSIS_TRIGGER");
+        if (!trigger) trigger = "rules";
+        budget.pdf_fallback = !strcmp(trigger, "pdf");
+        budget.argon_gate = !strcmp(trigger, "argon");
+        if (!budget.call_ms || !budget.remaining ||
+            (!budget.pdf_fallback && !budget.argon_gate && strcmp(trigger, "rules")))
+            return CL_EARG;
+    }
+#endif
 
     // If the caller provided a file type hint, we make a best effort to use it.
     if (file_type_hint) {
@@ -6350,6 +6597,12 @@ static cl_error_t scan_common(
 
 done:
 
+#ifdef HAVE_ANALYSIS_HOOK
+    /* Parser normalization can swallow nested timeouts. Never cache or
+     * report an incomplete required analysis as a clean root scan. */
+    if (budget.failure && status == CL_SUCCESS && *verdict_out == CL_VERDICT_NOTHING_FOUND)
+        status = budget.failure;
+#endif
     if (logg_initialized) {
         cli_logg_unsetup();
     }

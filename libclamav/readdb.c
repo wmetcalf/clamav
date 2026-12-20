@@ -1820,10 +1820,25 @@ struct lsig_attrib {
 };
 
 /* TODO: rework this */
+#ifdef HAVE_ANALYSIS_HOOK
+#include "analysis_hook.h"
+#ifdef HAVE_NATIVE_ARGON
+#include "native_argon.h"
+#endif
+static uint8_t external_action(const char *name)
+{
+    if (!strcmp(name, "titanarum")) return AH_TITAN;
+    if (!strcmp(name, "redtusk")) return AH_REDTUSK;
+    if (!strcmp(name, "williamtells")) return AH_WILLIAM;
+    if (!strcmp(name, "argon")) return AH_ARGON;
+    return 0;
+}
+#endif
+
 static int lsigattribs(char *attribs, struct cli_lsig_tdb *tdb)
 {
     // clang-format off
-#define ATTRIB_TOKENS   10
+#define ATTRIB_TOKENS   11
 #define EXPR_TOKEN_MAX  16
     struct lsig_attrib attrtab[] = {
         { "Target",             CLI_TDB_UINT,       (void **) &tdb->target          },
@@ -1868,6 +1883,16 @@ static int lsigattribs(char *attribs, struct cli_lsig_tdb *tdb)
         }
         *pt++ = 0;
 
+#ifdef HAVE_ANALYSIS_HOOK
+        if (!strcmp(tokens[i], "External")) {
+            if (tdb->external || !(tdb->external = external_action(pt))) {
+                cli_errmsg("lsigattribs: duplicate or unknown External action\n");
+                return -1;
+            }
+            have_newext = 1;
+            continue;
+        }
+#endif
         apt = NULL;
         for (j = 0; attrtab[j].name; j++) {
             if (!strcmp(attrtab[j].name, tokens[i])) {
@@ -2023,6 +2048,7 @@ static int lsigattribs(char *attribs, struct cli_lsig_tdb *tdb)
     }
 
     for (i = 0; i < tokens_count; i++) {
+        apt = NULL; /* External has no pooled storage or offset. */
         for (j = 0; attrtab[j].name; j++) {
             if (!strcmp(attrtab[j].name, tokens[i])) {
                 apt = &attrtab[j];
@@ -2232,6 +2258,24 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
     }
 
     tdb_initialized = true;
+#ifdef HAVE_NATIVE_ARGON
+    if (!bc_idx && !tdb.external && !tdb.handlertype && !(options & CL_DB_OFFICIAL)) {
+        const char *route = getenv("CLAMAV_ARGON_ROUTE");
+        if (route && !strcmp(route, virname) && !strncmp(route, "Blastbox.Route.", 15) && route[15]) {
+            if (engine->argon_route_bound || ca_bind_route(&engine->argon_db) != 0) {
+                cli_errmsg("Cannot configure native Blastbox route\n");
+                status = CL_EMALFDB;
+                goto done;
+            }
+            tdb.external = AH_NATIVE;
+        }
+    }
+#endif
+    if (tdb.external && (bc_idx || tdb.handlertype)) {
+        cli_errmsg("External cannot be combined with bytecode or HandlerType\n");
+        status = CL_EMALFDB;
+        goto done;
+    }
 
     root = engine->root[tdb.target[0]];
 
@@ -2286,6 +2330,9 @@ static cl_error_t load_oneldb(char *buffer, int chkpua, struct cl_engine *engine
         }
     }
 
+#ifdef HAVE_NATIVE_ARGON
+    if (tdb.external == AH_NATIVE) engine->argon_route_bound = true;
+#endif
     memcpy(&lsig->tdb, &tdb, sizeof(tdb));
 
     /* Increment signature counts */
@@ -4826,6 +4873,43 @@ static int cli_loadpwdb(FILE *fs, struct cl_engine *engine, unsigned int options
 
 static cl_error_t cli_loaddbdir(const char *dirname, struct cl_engine *engine, unsigned int *signo, unsigned int options, void *sign_verifier);
 
+#ifdef HAVE_NATIVE_ARGON
+/* JSON may span many lines. Read standalone databases as exact bytes. */
+static cl_error_t load_argon(FILE *fs, struct cl_engine *engine, unsigned int *signo, unsigned int options)
+{
+    const size_t cap = 8u * 1024u * 1024u;
+    if (!fs || (engine && (engine->dboptions & CL_DB_COMPILED))) return CL_EMALFDB;
+    uint8_t *source = malloc(cap + 1);
+    if (!source) return CL_EMEM;
+    size_t len = fread(source, 1, cap + 1, fs);
+    cl_error_t rc = CL_EMALFDB;
+    if (ferror(fs)) rc = CL_EREAD;
+    else if (len && len <= cap) {
+        rc = engine ? cli_initroots(engine, options) : CL_SUCCESS;
+        if (rc == CL_SUCCESS) {
+            uint32_t count = 0;
+            if (ca_load(engine ? &engine->argon_db : NULL, source, len, &count) != 0) {
+                cli_errmsg("Invalid .argon rules or missing/invalid enrichment settings\n");
+                rc = CL_EMALFDB;
+            } else if (signo) {
+                *signo += count;
+            }
+        }
+    }
+    free(source);
+    return rc;
+}
+
+static cl_error_t count_argon(const char *path, unsigned int *count)
+{
+    FILE *fs = fopen(path, "rb");
+    if (!fs) return CL_EOPEN;
+    cl_error_t rc = load_argon(fs, NULL, count, 0);
+    fclose(fs);
+    return rc;
+}
+#endif
+
 cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int *signo, unsigned int options, struct cli_dbio *dbio, void *sign_verifier)
 {
     cl_error_t ret = CL_SUCCESS;
@@ -4911,6 +4995,16 @@ cl_error_t cli_load(const char *filename, struct cl_engine *engine, unsigned int
         else
             ret = cli_loadndb(fs, engine, signo, 0, options | CL_DB_PUA_MODE, dbio, dbname);
 
+    } else if (cli_strbcasestr(dbname, ".argon")) {
+#ifdef HAVE_NATIVE_ARGON
+        if (options & CL_DB_OFFICIAL_ONLY)
+            skipped = 1;
+        else
+            ret = load_argon(fs, engine, signo, options);
+#else
+        cli_errmsg("Rebuild with ENABLE_NATIVE_ARGON=ON for .argon databases\n");
+        ret = CL_EMALFDB;
+#endif
     } else if (cli_strbcasestr(filename, ".ldb")) {
         ret = cli_loadldb(fs, engine, signo, options, dbio, dbname);
 
@@ -5094,6 +5188,13 @@ static size_t count_signatures(const char *filepath, struct cl_engine *engine, u
     size_t num_signatures            = 0;
     struct cl_cvd *db_archive_header = NULL;
 
+#ifdef HAVE_NATIVE_ARGON
+    if (CLI_ARGON_EXT(filepath)) {
+        unsigned int n = 0;
+        if (!(options & CL_DB_OFFICIAL_ONLY)) count_argon(filepath, &n);
+        return n;
+    }
+#endif
     if (cli_strbcasestr(filepath, ".cld") ||
         cli_strbcasestr(filepath, ".cvd") ||
         cli_strbcasestr(filepath, ".cud")) {
@@ -5745,6 +5846,11 @@ cl_error_t cl_engine_free(struct cl_engine *engine)
     pthread_mutex_unlock(&cli_ref_mutex);
 #endif
 
+#ifdef HAVE_NATIVE_ARGON
+    ca_free(engine->argon_db);
+    engine->argon_db = NULL;
+#endif
+
     /*
      * Pre-calculate number of "major" tasks to complete for the progress callback
      */
@@ -6056,6 +6162,13 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
         return CL_ENULLARG;
     }
 
+#ifdef HAVE_NATIVE_ARGON
+    if (getenv("CLAMAV_ARGON_ROUTE") && !engine->argon_route_bound) {
+        cli_errmsg("Configured native Blastbox route was not loaded\n");
+        return CL_EMALFDB;
+    }
+#endif
+
     /*
      * Pre-calculate number of "major" tasks to complete for the progress callback
      */
@@ -6254,6 +6367,10 @@ static int countentries(const char *dbname, unsigned int *sigs)
 
 static int countsigs(const char *dbname, unsigned int options, unsigned int *sigs)
 {
+#ifdef HAVE_NATIVE_ARGON
+    if (CLI_ARGON_EXT(dbname))
+        return (options & CL_COUNTSIGS_UNOFFICIAL) ? count_argon(dbname, sigs) : CL_SUCCESS;
+#endif
     if ((cli_strbcasestr(dbname, ".cvd") || cli_strbcasestr(dbname, ".cld"))) {
         if (options & CL_COUNTSIGS_OFFICIAL) {
             struct cl_cvd *cvd = cl_cvdhead(dbname);

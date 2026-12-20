@@ -1,0 +1,67 @@
+[
+  {
+    "id": "Visual:phash",
+    "strings": {
+      "gate": {
+        "buffer": "payload",
+        "content": "From: sender@"
+      },
+      "answer": {
+        "buffer": "render_phash",
+        "hamming": "8303fcfcf80303fc",
+        "max_distance": 0
+      }
+    },
+    "enrich": {
+      "when": "gate",
+      "tool": "email-render",
+      "input": "payload",
+      "as": "render_phash",
+      "contract": "bytes"
+    },
+    "condition": "gate and answer"
+  },
+  {
+    "id": "Visual:ocr",
+    "strings": {
+      "gate": {
+        "buffer": "payload",
+        "content": "From: sender@"
+      },
+      "answer": {
+        "buffer": "render_ocr",
+        "content": "ORANGE PLANET",
+        "nocase": true
+      }
+    },
+    "enrich": {
+      "when": "gate",
+      "tool": "email-render",
+      "input": "payload",
+      "as": "render_ocr",
+      "contract": "bytes"
+    },
+    "condition": "gate and answer"
+  },
+  {
+    "id": "Visual:qr",
+    "strings": {
+      "gate": {
+        "buffer": "payload",
+        "content": "From: sender@"
+      },
+      "answer": {
+        "buffer": "render_qr",
+        "content": "ARGON-QR-7391"
+      }
+    },
+    "enrich": {
+      "when": "gate",
+      "tool": "email-render",
+      "input": "payload",
+      "as": "render_qr",
+      "contract": "bytes"
+    },
+    "condition": "gate and answer"
+  }
+]

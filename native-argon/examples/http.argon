@@ -1,0 +1,21 @@
+[
+  {
+    "id": "Test:ExtractedText",
+    "strings": {
+      "gate": {"buffer": "payload", "content": "ARGON-EXTRACT-ME"},
+      "phrase": {"buffer": "text", "content": "verify your account", "nocase": true}
+    },
+    "enrich": {"when":"gate", "tool":"titanarum", "input":"payload", "as":"text", "contract":"bytes"},
+    "condition": "gate and phrase"
+  },
+  {
+    "id": "Test:Combined",
+    "strings": {
+      "gate": {"buffer":"payload", "content":"ARGON-EXTRACT-ME"},
+      "brand": {"path":"report.document.brand", "content":"Example Bank"},
+      "prompt": {"buffer":"text", "content":"password", "nocase":true}
+    },
+    "enrich": {"when":"gate", "tool":"titanarum", "input":"payload", "as":"report", "contract":"json"},
+    "condition": "gate and brand and prompt"
+  }
+]

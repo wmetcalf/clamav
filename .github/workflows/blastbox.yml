@@ -1,0 +1,69 @@
+name: Blastbox compatibility
+
+on:
+  pull_request:
+    branches: [argon-matrix-acceleration]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blastbox-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    if: github.repository == 'wmetcalf/clamav'
+    name: Ubuntu / Blastbox ${{ matrix.blastbox }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        blastbox: ['OFF', 'ON']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex valgrind python3-pytest check libbz2-dev \
+            libcurl4-openssl-dev libjson-c-dev libmilter-dev libncurses-dev \
+            libpcre2-dev libssl-dev libxml2-dev zlib1g-dev
+
+      - name: Configure upstream tests and examples
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_TESTS=ON -DENABLE_EXAMPLES=ON \
+            -DENABLE_STATIC_LIB=ON -DENABLE_SHARED_LIB=ON \
+            -DENABLE_ANALYSIS_HOOK=${{ matrix.blastbox }} \
+            -DENABLE_NATIVE_ARGON=${{ matrix.blastbox }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 3
+
+      - name: Run full upstream suite including Valgrind
+        run: |
+          ctest --test-dir build -C Release --no-tests=error \
+            --output-on-failure --output-junit upstream.xml
+
+      - name: Test native adapter and loopback callouts
+        if: matrix.blastbox == 'ON'
+        run: |
+          cargo test --locked --release --manifest-path native-argon/Cargo.toml --target-dir build/native-argon
+          sh native-argon/tests/smoke.sh build/clamscan/clamscan
+          python3 native-argon/tests/daemon.py build/clamd/clamd
+          python3 tools/clam_hook/smoke.py "$PWD/build/clamscan/clamscan"
+
+      - name: Preserve test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-blastbox-${{ matrix.blastbox }}
+          path: |
+            build/upstream.xml
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore

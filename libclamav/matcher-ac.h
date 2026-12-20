@@ -35,6 +35,8 @@
 /* AC scanning modes */
 #define AC_SCAN_VIR 1
 #define AC_SCAN_FT 2
+/* On the self-protection pass, check raw signatures before image decoding and PCRE. */
+#define AC_SCAN_DEFER_ROSETTA 4
 
 /* Pattern options */
 #define ACPATT_OPTION_NOOPTS 0x00

@@ -541,7 +541,7 @@ int cli_pcre_qoff(struct cli_pcre_meta *pm, uint32_t length, uint32_t *adjbuffer
     return CL_SUCCESS;
 }
 
-cl_error_t cli_pcre_scanbuf(const unsigned char *buffer, uint32_t length, const char **virname, struct cli_ac_result **res, const struct cli_matcher *root, struct cli_ac_data *mdata, const struct cli_pcre_off *data, cli_ctx *ctx)
+cl_error_t cli_pcre_scanbuf(const unsigned char *buffer, uint32_t length, const char **virname, struct cli_ac_result **res, const struct cli_matcher *root, struct cli_ac_data *mdata, const struct cli_pcre_off *data, cli_ctx *ctx, bool skip_rosetta)
 {
     cl_error_t ret = CL_SUCCESS;
 
@@ -565,6 +565,10 @@ cl_error_t cli_pcre_scanbuf(const unsigned char *buffer, uint32_t length, const 
     for (i = 0; i < root->pcre_metas; ++i) {
 
         pm = root->pcre_metatable[i];
+        if (skip_rosetta && pm->lsigid[0] &&
+            (root->ac_lsigtable[pm->lsigid[1]]->flag & CLI_LSIG_FLAG_ROSETTA)) {
+            continue;
+        }
         pd = &(pm->pdata);
 
         /* skip checking and running disabled pcres */

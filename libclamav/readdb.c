@@ -461,6 +461,7 @@ cl_error_t readdb_parse_ldb_subsignature(struct cli_matcher *root, const char *v
     char *start = NULL, *mid = NULL, *end = NULL;
 
     FFIError *fuzzy_hash_load_error = NULL;
+    bool rosetta_image_subsig = false;
 
     if (hexsig[0] == '$') {
         /*
@@ -557,7 +558,8 @@ cl_error_t readdb_parse_ldb_subsignature(struct cli_matcher *root, const char *v
             goto done;
         }
 
-    } else if (0 == strncmp(hexsig, "fuzzy_img#", strlen("fuzzy_img#"))) {
+    } else if (0 == strncmp(hexsig, "fuzzy_img#", strlen("fuzzy_img#")) ||
+               (rosetta_image_subsig = cli_is_rosetta_image_subsig(hexsig))) {
         /*
          * format seems to match fuzzy image hash
          */
@@ -578,13 +580,16 @@ cl_error_t readdb_parse_ldb_subsignature(struct cli_matcher *root, const char *v
                 "Failed to load fuzzy hash logical subsignature '%s': %s\n"
                 "Expected format: algorithm#hash[#hammingdistance]\n"
                 "  where\n"
-                "   - algorithm:       Must be 'fuzzy_img'\n"
-                "   - hash:            Must be an 8-byte hex string\n"
+                "   - algorithm:       Must be 'fuzzy_img', 'r_phash', 'r_dhash', 'r_ahash', or 'r_chash'\n"
+                "   - hash:            Must be an 8-byte hex string (7 bytes for r_chash)\n"
                 "   - hammingdistance: (optional) Must be an unsigned integer\n",
                 hexsig, ffierror_fmt(fuzzy_hash_load_error));
 
             status = CL_EFORMAT;
             goto done;
+        }
+        if (rosetta_image_subsig && lsigid != NULL) {
+            root->ac_lsigtable[lsigid[0]]->flag |= CLI_LSIG_FLAG_ROSETTA;
         }
 
     } else {
@@ -6124,8 +6129,10 @@ cl_error_t cl_engine_compile(struct cl_engine *engine)
             return ret;
     TASK_COMPLETE();
 
+    engine->rosetta_fuzzy_hash_algorithms = 0;
     for (i = 0; i < CLI_MTARGETS; i++) {
         if ((root = engine->root[i])) {
+            engine->rosetta_fuzzy_hash_algorithms |= fuzzy_hashmap_rosetta_algorithms(root->fuzzy_hashmap);
             if ((ret = cli_ac_buildtrie(root)))
                 return ret;
             TASK_COMPLETE();

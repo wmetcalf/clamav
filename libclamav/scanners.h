@@ -66,6 +66,9 @@ cl_error_t cli_magic_scan_desc(int desc, const char *filepath, cli_ctx *ctx,
  */
 cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type);
 
+/* Calculate selected hashes for a layer already recognized as a Rosetta image. */
+void cli_calculate_rosetta_fuzzy_hash(cli_ctx *ctx, cli_file_t type);
+
 /**
  * @brief   Scan an offset/length into a file map.
  *

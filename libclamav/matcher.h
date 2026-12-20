@@ -111,6 +111,7 @@ struct cli_lsig_tdb {
 // clang-format on
 
 #define CLI_LSIG_FLAG_PRIVATE 0x01
+#define CLI_LSIG_FLAG_ROSETTA 0x02
 
 typedef enum lsig_type {
     CLI_LSIG_NORMAL,

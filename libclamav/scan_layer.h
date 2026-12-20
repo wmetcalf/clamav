@@ -31,6 +31,8 @@
 
 #include "json.h"
 
+#define CLI_ROSETTA_HASH_COUNT 4
+
 typedef struct cli_scan_layer {
     cli_file_t type;
     size_t size;
@@ -41,6 +43,9 @@ typedef struct cli_scan_layer {
     uint32_t attributes;                  /* layer attributes. */
     image_fuzzy_hash_t image_fuzzy_hash;  /* Used for image/graphics files to store a fuzzy hash. */
     bool calculated_image_fuzzy_hash;     /* Used for image/graphics files to store a fuzzy hash. */
+    image_fuzzy_hash_t rosetta_image_fuzzy_hashes[CLI_ROSETTA_HASH_COUNT];
+    uint8_t calculated_rosetta_image_fuzzy_hashes;
+    bool rosetta_generic_evaluated;
     size_t object_id;                     /* Unique ID for this object. */
     json_object *metadata_json;           /* JSON object for this recursion level, e.g. for JSON metadata. */
     evidence_t evidence;                  /* Store signature matches for this layer and its children. */

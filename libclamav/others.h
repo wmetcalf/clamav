@@ -296,6 +296,7 @@ struct cl_engine {
 
     /* Roots table */
     struct cli_matcher **root;
+    uint8_t rosetta_fuzzy_hash_algorithms;
 
     /* hash matcher for standard MD5 sigs */
     struct cli_matcher *hm_hdb;
@@ -503,6 +504,7 @@ extern LIBCLAMAV_EXPORT int have_rar;
 #define SCAN_PARSE_ONENOTE (ctx->options->parse & CL_SCAN_PARSE_ONENOTE)
 #define SCAN_PARSE_IMAGE (ctx->options->parse & CL_SCAN_PARSE_IMAGE)
 #define SCAN_PARSE_IMAGE_FUZZY_HASH (ctx->options->parse & CL_SCAN_PARSE_IMAGE_FUZZY_HASH)
+#define SCAN_PARSE_ROSETTA_IMAGE_FUZZY_HASH (ctx->options->parse & CL_SCAN_PARSE_ROSETTA_IMAGE_FUZZY_HASH)
 
 #define SCAN_HEURISTIC_BROKEN (ctx->options->heuristic & CL_SCAN_HEURISTIC_BROKEN)
 #define SCAN_HEURISTIC_BROKEN_MEDIA (ctx->options->heuristic & CL_SCAN_HEURISTIC_BROKEN_MEDIA)

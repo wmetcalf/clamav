@@ -3611,6 +3611,18 @@ static inline void perf_done(cli_ctx *ctx)
 }
 #endif
 
+static bool can_calculate_rosetta_fuzzy_hash(cli_ctx *ctx)
+{
+    if (!SCAN_PARSE_IMAGE || !SCAN_PARSE_ROSETTA_IMAGE_FUZZY_HASH ||
+        !ctx->engine->rosetta_fuzzy_hash_algorithms) {
+        return false;
+    }
+
+    size_t prefix_len = 0;
+    const uint8_t *prefix = fmap_need_off_once_len(ctx->fmap, 0, 12, &prefix_len);
+    return fuzzy_hash_detect_rosetta_image(prefix, prefix_len);
+}
+
 /**
  * @brief Perform raw scan of current fmap.
  *
@@ -3629,6 +3641,10 @@ static cl_error_t scanraw(cli_ctx *ctx, cli_file_t type, uint8_t typercg, cli_fi
     unsigned int acmode               = AC_SCAN_VIR;
 
     cli_file_t found_type;
+
+    if (ctx->engine->sdb && can_calculate_rosetta_fuzzy_hash(ctx)) {
+        acmode |= AC_SCAN_DEFER_ROSETTA;
+    }
 
     if ((typercg) &&
         // Omit embedded files or file types already identified via this process.
@@ -4352,28 +4368,39 @@ static cl_error_t dispatch_prescan_callback(clcb_pre_scan cb, cli_ctx *ctx, cons
     return status;
 }
 
-static cl_error_t calculate_fuzzy_image_hash(cli_ctx *ctx, cli_file_t type)
+static cl_error_t calculate_fuzzy_image_hash(cli_ctx *ctx, cli_file_t type, bool rosetta)
 {
     cl_error_t status       = CL_EPARSE;
     const uint8_t *offset   = NULL;
-    image_fuzzy_hash_t hash = {0};
+    image_fuzzy_hash_t hashes[CLI_ROSETTA_HASH_COUNT] = {0};
     json_object *header     = NULL;
+    bool calculated;
 
     FFIError *fuzzy_hash_calc_error = NULL;
+    const char *name = rosetta ? "RosettaImageFuzzyHash" : "ImageFuzzyHash";
+    const uint8_t algorithms = rosetta ? ctx->engine->rosetta_fuzzy_hash_algorithms : 1;
 
-    offset = fmap_need_off(ctx->fmap, 0, ctx->fmap->real_len);
+    /* Rosetta hashes the bytes in this layer, including when it is a slice of
+     * a larger file. The legacy path retains its existing map length. */
+    const size_t image_len = rosetta ? ctx->fmap->len : ctx->fmap->real_len;
+    offset = fmap_need_off(ctx->fmap, 0, image_len);
 
     if (SCAN_COLLECT_METADATA && (NULL != ctx->this_layer_metadata_json)) {
-        if (NULL == (header = cli_jsonobj(ctx->this_layer_metadata_json, "ImageFuzzyHash"))) {
-            cli_errmsg("Failed to allocate ImageFuzzyHash JSON object\n");
+        if (NULL == (header = cli_jsonobj(ctx->this_layer_metadata_json, name))) {
+            cli_errmsg("Failed to allocate %s JSON object\n", name);
             status = CL_EMEM;
             goto done;
         }
     }
 
-    if (!fuzzy_hash_calculate_image(offset, ctx->fmap->real_len, hash.hash, 8, &fuzzy_hash_calc_error)) {
-        cli_dbgmsg("Failed to calculate image fuzzy hash for %s: %s\n",
-                   cli_ftname(type),
+    if (rosetta) {
+        calculated = fuzzy_hash_calculate_rosetta_images(offset, image_len, algorithms, hashes, &fuzzy_hash_calc_error);
+    } else {
+        calculated = fuzzy_hash_calculate_image(offset, image_len, hashes[0].hash, sizeof(hashes[0].hash), &fuzzy_hash_calc_error);
+    }
+    if (!calculated) {
+        cli_dbgmsg("Failed to calculate %s for %s: %s\n",
+                   name, cli_ftname(type),
                    ffierror_fmt(fuzzy_hash_calc_error));
 
         if (SCAN_COLLECT_METADATA && (NULL != header)) {
@@ -4384,23 +4411,48 @@ static cl_error_t calculate_fuzzy_image_hash(cli_ctx *ctx, cli_file_t type)
     }
 
     if (SCAN_COLLECT_METADATA && (NULL != header)) {
-        char hashstr[17];
-        snprintf(hashstr, 17, "%02x%02x%02x%02x%02x%02x%02x%02x",
-                 hash.hash[0], hash.hash[1], hash.hash[2], hash.hash[3],
-                 hash.hash[4], hash.hash[5], hash.hash[6], hash.hash[7]);
-        (void)cli_jsonstr(header, "Hash", hashstr);
+        const char *keys[CLI_ROSETTA_HASH_COUNT] = {"Hash", "DHash", "ColorHash", "AHash"};
+        unsigned int i;
+        for (i = 0; i < CLI_ROSETTA_HASH_COUNT; i++) {
+            if (algorithms & (1u << i)) {
+                char hashstr[17];
+                const uint8_t *bytes = hashes[i].hash;
+                snprintf(hashstr, sizeof(hashstr), "%02x%02x%02x%02x%02x%02x%02x%02x",
+                         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
+                if (i == 2) {
+                    hashstr[14] = '\0';
+                }
+                (void)cli_jsonstr(header, keys[i], hashstr);
+            }
+        }
     }
 
-    ctx->recursion_stack[ctx->recursion_level].image_fuzzy_hash            = hash;
-    ctx->recursion_stack[ctx->recursion_level].calculated_image_fuzzy_hash = true;
+    cli_scan_layer_t *layer = &ctx->recursion_stack[ctx->recursion_level];
+    if (rosetta) {
+        if (!layer->calculated_rosetta_image_fuzzy_hashes)
+            layer->rosetta_generic_evaluated = false;
+        memcpy(layer->rosetta_image_fuzzy_hashes, hashes, sizeof(hashes));
+        layer->calculated_rosetta_image_fuzzy_hashes = algorithms;
+    } else {
+        layer->image_fuzzy_hash            = hashes[0];
+        layer->calculated_image_fuzzy_hash = true;
+    }
 
     status = CL_SUCCESS;
 
 done:
+    if (offset != NULL) {
+        fmap_unneed_off(ctx->fmap, 0, image_len);
+    }
     if (NULL != fuzzy_hash_calc_error) {
         ffierror_free(fuzzy_hash_calc_error);
     }
     return status;
+}
+
+void cli_calculate_rosetta_fuzzy_hash(cli_ctx *ctx, cli_file_t type)
+{
+    (void)calculate_fuzzy_image_hash(ctx, type, true);
 }
 
 /**
@@ -4929,7 +4981,9 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
 
     // If none of the scan options are enabled, then we can skip parsing and just do a raw pattern match.
     // For this check, we don't care if the CL_SCAN_GENERAL_ALLMATCHES option is enabled, hence the `~`.
-    if (!((ctx->options->general & ~CL_SCAN_GENERAL_ALLMATCHES) || (ctx->options->parse) || (ctx->options->heuristic) || (ctx->options->mail) || (ctx->options->dev))) {
+    if (!((ctx->options->general & ~CL_SCAN_GENERAL_ALLMATCHES) ||
+          (ctx->options->parse & ~CL_SCAN_PARSE_ROSETTA_IMAGE_FUZZY_HASH) ||
+          ctx->options->heuristic || ctx->options->mail || ctx->options->dev)) {
         status = cli_scan_fmap(ctx, CL_TYPE_ANY, false, NULL, AC_SCAN_VIR, NULL);
         // It doesn't matter what was returned, always go to the end after this. Raw mode! No parsing files!
         goto done;
@@ -5236,7 +5290,7 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
 
                 if (SCAN_PARSE_IMAGE_FUZZY_HASH && (DCONF_OTHER & OTHER_CONF_IMAGE_FUZZY_HASH)) {
                     // It's okay if it fails to calculate the fuzzy hash.
-                    (void)calculate_fuzzy_image_hash(ctx, type);
+                    (void)calculate_fuzzy_image_hash(ctx, type, false);
                 }
             }
             break;
@@ -5257,7 +5311,7 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
 
                 if (SCAN_PARSE_IMAGE_FUZZY_HASH && (DCONF_OTHER & OTHER_CONF_IMAGE_FUZZY_HASH)) {
                     // It's okay if it fails to calculate the fuzzy hash.
-                    (void)calculate_fuzzy_image_hash(ctx, type);
+                    (void)calculate_fuzzy_image_hash(ctx, type, false);
                 }
             }
             break;
@@ -5278,7 +5332,7 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
 
                 if (SCAN_PARSE_IMAGE_FUZZY_HASH && (DCONF_OTHER & OTHER_CONF_IMAGE_FUZZY_HASH)) {
                     // It's okay if it fails to calculate the fuzzy hash.
-                    (void)calculate_fuzzy_image_hash(ctx, type);
+                    (void)calculate_fuzzy_image_hash(ctx, type, false);
                 }
             }
             break;
@@ -5302,7 +5356,7 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
 
                 if (SCAN_PARSE_IMAGE_FUZZY_HASH && (DCONF_OTHER & OTHER_CONF_IMAGE_FUZZY_HASH)) {
                     // It's okay if it fails to calculate the fuzzy hash.
-                    (void)calculate_fuzzy_image_hash(ctx, type);
+                    (void)calculate_fuzzy_image_hash(ctx, type, false);
                 }
             }
             break;
@@ -5323,7 +5377,7 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
 
                 if (SCAN_PARSE_IMAGE_FUZZY_HASH && (DCONF_OTHER & OTHER_CONF_IMAGE_FUZZY_HASH)) {
                     // It's okay if it fails to calculate the fuzzy hash.
-                    (void)calculate_fuzzy_image_hash(ctx, type);
+                    (void)calculate_fuzzy_image_hash(ctx, type, false);
                 }
             }
             break;
@@ -5411,6 +5465,10 @@ cl_error_t cli_magic_scan(cli_ctx *ctx, cli_file_t type)
         /* CL_TYPE_HTML: raw HTML files are not scanned, unless safety measure activated via DCONF */
         (type != CL_TYPE_HTML || !(SCAN_PARSE_HTML) || !(DCONF_DOC & DOC_CONF_HTML_SKIPRAW)) &&
         (!ctx->engine->sdb)) {
+
+        if (ret == CL_SUCCESS && can_calculate_rosetta_fuzzy_hash(ctx)) {
+            cli_calculate_rosetta_fuzzy_hash(ctx, type);
+        }
 
         cli_dbgmsg("cli_magic_scan: Performing raw scan to pattern match and/or detect embedded files\n");
 
@@ -5615,13 +5673,13 @@ done:
     cli_dbgmsg("cli_magic_scan: returning %d %s\n", status, __AT__);
 
     /*
-     * If the scan succeeded and the verdict for this layer is "clean", we can cache it.
+     * If the scan completed and the verdict for this layer is "clean", we can cache it.
      *
      * Note: clean_cache_add() will check the fmap->dont_cache_flag,
      * so this may not actually cache if we exceeded limits earlier.
      * It will also check if caching is disabled.
      */
-    if ((CL_SUCCESS == status) &&
+    if ((CL_SUCCESS == status) && !ctx->abort_scan &&
         ((CL_VERDICT_TRUSTED == ctx->recursion_stack[ctx->recursion_level].verdict) ||
          (CL_VERDICT_NOTHING_FOUND == ctx->recursion_stack[ctx->recursion_level].verdict))) {
         // Also verify we have no weak indicators before adding to the clean cache.

@@ -1145,6 +1145,9 @@ int recvloop(int *socketds, unsigned nsockets, struct cl_engine *engine, unsigne
         logg(LOGG_INFO, "Detection using image fuzzy hash disabled.\n");
     }
 
+    if (optget(opts, "ScanRosettaImageFuzzyHash")->enabled)
+        options.parse |= CL_SCAN_PARSE_ROSETTA_IMAGE_FUZZY_HASH;
+
     /* TODO: Remove deprecated option in a future feature release. */
     if (optget(opts, "ArchiveBlockEncrypted")->enabled) {
         if (options.parse & CL_SCAN_PARSE_ARCHIVE) {

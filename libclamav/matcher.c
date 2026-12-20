@@ -96,6 +96,30 @@ static inline int perf_log_tries(int8_t acmode, int8_t bm_called, int32_t length
 }
 #endif
 
+static cl_error_t matcher_scan_fmap_pcre(const struct cli_matcher *root,
+                                        struct cli_ac_data *mdata,
+                                        struct cli_pcre_off *poffdata,
+                                        struct cli_ac_result **acres,
+                                        const char **virname, fmap_t *map, cli_ctx *ctx)
+{
+    int rc;
+    uint64_t maxfilesize = cl_engine_get_num(ctx->engine, CL_ENGINE_PCRE_MAX_FILESIZE, &rc);
+    if (rc != CL_SUCCESS)
+        return rc;
+    if (maxfilesize && map->len > maxfilesize) {
+        cli_dbgmsg("matcher_run: pcre max filesize (map) exceeded (limit: %llu, needed: %zu)\n",
+                   (unsigned long long)maxfilesize, map->len);
+        return CL_EMAXSIZE;
+    }
+
+    const unsigned char *buffer = fmap_need_off_once(map, 0, map->len);
+    if (!buffer)
+        return CL_EMEM;
+    const bool skip_rosetta = root->type == 0 &&
+                              ctx->recursion_stack[ctx->recursion_level].rosetta_generic_evaluated;
+    return cli_pcre_scanbuf(buffer, map->len, virname, acres, root, mdata, poffdata, ctx, skip_rosetta);
+}
+
 static inline cl_error_t matcher_run(const struct cli_matcher *root,
                                      const unsigned char *buffer, uint32_t length,
                                      const char **virname, struct cli_ac_data *mdata,
@@ -204,32 +228,16 @@ static inline cl_error_t matcher_run(const struct cli_matcher *root,
     /* due to logical triggered, pcres cannot be evaluated until after full subsig matching */
     /* cannot save pcre execution state without possible evasion; must scan entire buffer */
     /* however, scanning the whole buffer may require the whole buffer being loaded into memory */
-    if (root->pcre_metas) {
-        int rc;
-        uint64_t maxfilesize;
-
+    if (root->pcre_metas && !(acmode & AC_SCAN_DEFER_ROSETTA)) {
         if (map && (pcremode == PCRE_SCAN_FMAP)) {
             if (offset + length >= map->len) {
-                /* check that scanned map does not exceed pcre maxfilesize limit */
-                maxfilesize = (uint64_t)cl_engine_get_num(ctx->engine, CL_ENGINE_PCRE_MAX_FILESIZE, &rc);
-                if (rc != CL_SUCCESS)
-                    return rc;
-                if (maxfilesize && (map->len > maxfilesize)) {
-                    cli_dbgmsg("matcher_run: pcre max filesize (map) exceeded (limit: %llu, needed: %llu)\n",
-                               (long long unsigned)maxfilesize, (long long unsigned)map->len);
-                    return CL_EMAXSIZE;
-                }
-
-                cli_dbgmsg("matcher_run: performing regex matching on full map: %u+%u(%u) >= %zu\n", offset, length, offset + length, map->len);
-
-                buffer = fmap_need_off_once(map, 0, map->len);
-                if (!buffer)
-                    return CL_EMEM;
-
-                /* scan the full buffer */
-                ret = cli_pcre_scanbuf(buffer, map->len, virname, acres, root, mdata, poffdata, ctx);
+                ret = matcher_scan_fmap_pcre(root, mdata, poffdata, acres, virname, map, ctx);
+                if (ret != CL_SUCCESS && ret != CL_VIRUS)
+                    return ret;
             }
         } else if (pcremode == PCRE_SCAN_BUFF) {
+            int rc;
+            uint64_t maxfilesize;
             /* check that scanned buffer does not exceed pcre maxfilesize limit */
             maxfilesize = (uint64_t)cl_engine_get_num(ctx->engine, CL_ENGINE_PCRE_MAX_FILESIZE, &rc);
             if (rc != CL_SUCCESS)
@@ -241,7 +249,7 @@ static inline cl_error_t matcher_run(const struct cli_matcher *root,
 
             cli_dbgmsg("matcher_run: performing regex matching on buffer with no map: %u+%u(%u)\n", offset, length, offset + length);
             /* scan the specified buffer */
-            ret = cli_pcre_scanbuf(buffer, length, virname, acres, root, mdata, poffdata, ctx);
+            ret = cli_pcre_scanbuf(buffer, length, virname, acres, root, mdata, poffdata, ctx, false);
         }
     }
 
@@ -1021,14 +1029,16 @@ static cl_error_t yara_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_a
 }
 #endif
 
-cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_data *acdata, struct cli_target_info *target_info)
+static cl_error_t exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_data *acdata, struct cli_target_info *target_info, bool skip_rosetta)
 {
     uint32_t i;
     cl_error_t status = CL_SUCCESS;
 
     for (i = 0; i < root->ac_lsigs; i++) {
         if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL) {
-            status = lsig_eval(ctx, root, acdata, target_info, i);
+            if (!skip_rosetta || !(root->ac_lsigtable[i]->flag & CLI_LSIG_FLAG_ROSETTA)) {
+                status = lsig_eval(ctx, root, acdata, target_info, i);
+            }
         }
 #ifdef HAVE_YARA
         else if (root->ac_lsigtable[i]->type == CLI_YARA_NORMAL || root->ac_lsigtable[i]->type == CLI_YARA_OFFSET) {
@@ -1053,6 +1063,27 @@ cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_da
     }
 
     return status;
+}
+
+cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_data *acdata, struct cli_target_info *target_info)
+{
+    return exp_eval(ctx, root, acdata, target_info, false);
+}
+
+static cl_error_t matcher_scan_deferred_pcre(const struct cli_matcher *root,
+                                            struct cli_ac_data *mdata,
+                                            struct cli_pcre_off *poffdata,
+                                            struct cli_ac_result **acres,
+                                            cli_ctx *ctx)
+{
+    if (!root || !root->pcre_metas)
+        return CL_SUCCESS;
+
+    const char *virname = NULL;
+    cl_error_t ret = matcher_scan_fmap_pcre(root, mdata, poffdata, acres, &virname, ctx->fmap, ctx);
+    if (ret == CL_VIRUS)
+        ret = cli_append_virus(ctx, virname);
+    return ret;
 }
 
 cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, struct cli_matched_type **ftoffset, unsigned int acmode, struct cli_ac_result **acres)
@@ -1237,6 +1268,19 @@ cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, str
         target_pcre_offsets_table_initialized = true;
     }
 
+    /* This hash belongs to the entire layer. Count it once per matcher, before
+     * evaluating any PCRE triggers, regardless of the number of scan chunks. */
+    cli_scan_layer_t *layer = &ctx->recursion_stack[ctx->recursion_level];
+    if (!(acmode & AC_SCAN_DEFER_ROSETTA) && (acmode & AC_SCAN_VIR) &&
+        layer->calculated_rosetta_image_fuzzy_hashes) {
+        if (gdata_initialized && !layer->rosetta_generic_evaluated) {
+            fuzzy_hash_check_rosetta(generic_ac_root->fuzzy_hashmap, &generic_ac_data, layer->calculated_rosetta_image_fuzzy_hashes, layer->rosetta_image_fuzzy_hashes);
+        }
+        if (tdata_initialized) {
+            fuzzy_hash_check_rosetta(target_ac_root->fuzzy_hashmap, &target_ac_data, layer->calculated_rosetta_image_fuzzy_hashes, layer->rosetta_image_fuzzy_hashes);
+        }
+    }
+
     hdb = ctx->engine->hm_hdb;
     fp  = ctx->engine->hm_fp;
 
@@ -1288,8 +1332,13 @@ cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, str
         }
 
         bytes = MIN(ctx->fmap->len - offset, SCANBUFF);
-        if (!(buff = fmap_need_off_once(ctx->fmap, offset, bytes)))
+        if (!(buff = fmap_need_off_once(ctx->fmap, offset, bytes))) {
+            if (acmode & AC_SCAN_DEFER_ROSETTA) {
+                ret = CL_EREAD;
+                goto done;
+            }
             break;
+        }
         if (ctx->scanned)
             *ctx->scanned += bytes;
 
@@ -1405,6 +1454,41 @@ cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, str
         }
     }
 
+    if (acmode & AC_SCAN_DEFER_ROSETTA) {
+        // The self-protection signatures have already had a chance to stop
+        // the scan. Decode now, then run PCRE triggers with the complete counters.
+        ret = cli_checktimelimit(ctx);
+        if (ret != CL_SUCCESS)
+            goto done;
+
+        cli_calculate_rosetta_fuzzy_hash(ctx, ftype);
+        ret = cli_checktimelimit(ctx);
+        if (ret != CL_SUCCESS)
+            goto done;
+
+        if (layer->calculated_rosetta_image_fuzzy_hashes) {
+            if (tdata_initialized) {
+                fuzzy_hash_check_rosetta(target_ac_root->fuzzy_hashmap, &target_ac_data, layer->calculated_rosetta_image_fuzzy_hashes, layer->rosetta_image_fuzzy_hashes);
+            }
+            if (gdata_initialized && !layer->rosetta_generic_evaluated) {
+                fuzzy_hash_check_rosetta(generic_ac_root->fuzzy_hashmap, &generic_ac_data, layer->calculated_rosetta_image_fuzzy_hashes, layer->rosetta_image_fuzzy_hashes);
+            }
+        }
+        ret = matcher_scan_deferred_pcre(target_ac_root, &target_ac_data, &target_pcre_offsets_table, acres, ctx);
+        if (ret == CL_VIRUS || ret == CL_EMEM || ret == CL_ETIMEOUT)
+            goto done;
+        ret = cli_checktimelimit(ctx);
+        if (ret != CL_SUCCESS)
+            goto done;
+
+        ret = matcher_scan_deferred_pcre(generic_ac_root, &generic_ac_data, &generic_pcre_offsets_table, acres, ctx);
+        if (ret == CL_VIRUS || ret == CL_EMEM || ret == CL_ETIMEOUT)
+            goto done;
+        ret = cli_checktimelimit(ctx);
+        if (ret != CL_SUCCESS)
+            goto done;
+    }
+
     /*
      * Evaluate the logical expressions for clamav logical signatures and YARA rules.
      */
@@ -1418,7 +1502,13 @@ cl_error_t cli_scan_fmap(cli_ctx *ctx, cli_file_t ftype, bool filetype_only, str
     // Evaluate for the generic signature AC matches.
     if (NULL != generic_ac_root) {
         if (ret != CL_VIRUS) {
-            ret = cli_exp_eval(ctx, generic_ac_root, &generic_ac_data, &info);
+            // Binary-classified images can also take a later OTHER target
+            // pass. Keep that target's matches but evaluate generic Rosetta
+            // rules only once per layer, including rules testing absence.
+            ret = exp_eval(ctx, generic_ac_root, &generic_ac_data, &info, layer->rosetta_generic_evaluated);
+            if (ret == CL_SUCCESS && ctx->engine->rosetta_fuzzy_hash_algorithms) {
+                layer->rosetta_generic_evaluated = true;
+            }
         }
     }
 

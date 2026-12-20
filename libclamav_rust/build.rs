@@ -112,7 +112,9 @@ fn main() -> Result<(), &'static str> {
     // FindRust.cmake defines $CARGO_CMD so we can differentiate.
     let cargo_cmd = env::var("CARGO_CMD").unwrap_or_else(|_| "".into());
     if cargo_cmd == "build" {
-        // Always generate the C-headers when CMake kicks off a build.
+        // Regenerate the C headers when the Rust exports or their configuration change.
+        println!("cargo:rerun-if-changed=src");
+        println!("cargo:rerun-if-changed=cbindgen.toml");
         execute_cbindgen()?;
 
         // Only generate the `.rs` bindings when maintainer-mode is enabled.

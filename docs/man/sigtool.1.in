@@ -74,7 +74,13 @@ Generate .mdb (PE section hash) signatures for FILES.
 Generate .imp (PE import address table hash) signatures for FILES.
 .TP
 \fB\-\-fuzzy\-img [FILES]\fR
-Generate image fuzzy hash for each file.
+Generate the legacy ClamAV image fuzzy hash for each file.
+.TP
+\fB\-\-rosetta\-img [FILES]\fR
+Generate a Rosetta Squint v1 image hash for each file. Requires a build with Rosetta Squint enabled.
+.TP
+\fB\-\-rosetta\-algorithm=NAME\fR
+With \-\-rosetta\-img, select phash (default), dhash, ahash, or chash.
 
 .SH "COMMANDS TO NORMALIZE FILES"
 .LP

@@ -44,6 +44,13 @@ with sandbox("none") as client:
             missing = post(normal)
             assert missing == "403", missing
             assert post("-d ok") == "204"
+            docker("exec", "-d", "-u", "www-data", d, "/opt/argon/run-worker")
+            for _ in range(50):
+                if post(normal) == "204":
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("worker failed to recover its socket")
             stop(d, "http-guard")
             upstream = post("-d ok")
             assert upstream in ("502", "503", "504"), upstream

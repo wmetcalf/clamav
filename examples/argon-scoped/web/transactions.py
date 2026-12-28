@@ -28,6 +28,8 @@ def post(path, want, h=None, b=b"", expected=b""):
 
 
 post("/argon-path-marker", 403)
+post("/argon-path-mark%65r", 403)
+post("/", 400, {"Range":"bytes=0-9"})
 post("/?id=argon-query-marker", 403)
 post("/", 403, {"X-Inspect": "argon-header-marker"})
 post(

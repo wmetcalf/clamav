@@ -1,6 +1,13 @@
 # ZIP sibling correlation with libclamav and Argon Matrix
 
+See the [native modules and recovery tests](web/native/recovery/README.md)
+and the [common HTTP rules and HAR example](web/http-contract.md).
+When a ZIP central directory and local header disagree on a member name,
+the example marks PE correlation incomplete and continues content scanning.
+
 See [persistent workers and HTTP inspection](web/README.md) and the [benchmark](web/results/README.md) for the optional long-running version.
+
+Use Rust 1.89 or later for the worker file lock.
 
 This experimental Linux scanner uses libclamav callbacks. Build with the
 member-path accessor in this branch and Argon Matrix

@@ -83,6 +83,9 @@ pub(crate) fn names(cfg: &[u8]) -> io::Result<Vec<String>> {
     for phase in ["request", "response"] {
         for rule in v[phase].as_array().ok_or_else(unavailable)? {
             let name = rule["id"].as_str().ok_or_else(unavailable)?;
+            if name.is_empty() || name.contains('|') {
+                return Err(io::Error::other("invalid HTTP marker ID"));
+            }
             if name.starts_with("remember.") {
                 ids.insert(name.to_owned());
             }

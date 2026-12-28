@@ -15,7 +15,11 @@ fn fields(v: &Value) -> Result<HeaderMap, &'static str> {
         let value = HeaderValue::from_str(text(field, "value")?).map_err(|_| "invalid value")?;
         h.try_append(k, value).map_err(|_| "too many headers")?;
     }
-    if h.contains_key(CONTENT_ENCODING) || h.contains_key(UPGRADE) || h.contains_key(TRAILER) {
+    if partial(&h)
+        || h.contains_key(CONTENT_ENCODING)
+        || h.contains_key(UPGRADE)
+        || h.contains_key(TRAILER)
+    {
         return Err("unsupported encoding or protocol");
     }
     remove_hop(&mut h).map_err(|_| "unsupported connection options")?;
@@ -80,6 +84,9 @@ fn entry(req: &RuleSet, res: &RuleSet, e: &Value) -> Result<Value, &'static str>
         .as_u64()
         .filter(|n| (200..=599).contains(n))
         .ok_or("invalid status")?;
+    if status == 206 {
+        return Err("partial response");
+    }
     let b = body(&p["content"], &p["content"]["size"])?;
     let reply = response_document(status as u16, &h, b, &hits, &prior);
     let response = match_ids(res, &reply).map_err(|_| "response scan capped")?;
@@ -108,7 +115,10 @@ pub fn replay(
             incomplete = true;
             json!({"incomplete":error})
         });
-        println!("{}", json!({"index":index,"session":"unavailable","result":result}));
+        println!(
+            "{}",
+            json!({"index":index,"session":"unavailable","result":result})
+        );
     }
     if incomplete {
         return Err("incomplete HAR replay".into());

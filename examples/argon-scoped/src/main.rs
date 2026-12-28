@@ -1,10 +1,10 @@
 mod scoped;
 mod strict_json;
-use scoped::{Fact, Plan, Session};
 use object::{
     read::pe::{ImageNtHeaders, PeFile, PeFile32, PeFile64},
     FileKind, LittleEndian as LE, Object, ObjectKind,
 };
+use scoped::{Fact, Plan, Session};
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     panic::{catch_unwind, AssertUnwindSafe},
@@ -70,9 +70,15 @@ fn extract<'a, H: ImageNtHeaders>(
                     if !raw.is_ascii() || raw.len() > 255 {
                         return Err(());
                     }
-                    let dll = std::str::from_utf8(raw)
+                    let mut dll = std::str::from_utf8(raw)
                         .map_err(|_| ())?
                         .to_ascii_lowercase();
+                    if dll.is_empty() {
+                        return Err(());
+                    }
+                    if !dll.contains('.') {
+                        dll.push_str(".dll");
+                    }
                     if dll.ends_with(".dll") && !dll.contains(['/', '\\', ':']) {
                         add("pe.import", &dll)?
                     }
@@ -224,8 +230,32 @@ impl Engine {
     }
 }
 fn serve(plan: &Plan, engine: Engine) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     use std::os::unix::net::UnixListener;
-    let listener = UnixListener::bind("/run/argon/scan.sock")?;
+    // One supervisor-owned, private directory per generation. Serialize
+    // restarts, keeping the lock file and its descriptor alive until exit.
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open("/run/argon/scan.lock")?;
+    lock.try_lock()?;
+    let path = "/run/argon/scan.sock";
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.file_type().is_socket() {
+            return Err("unexpected socket path".into());
+        }
+        // Never unlink a listener left by a running previous version.
+        match std::os::unix::net::UnixStream::connect(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(path)?
+            }
+            _ => return Err("socket already in use".into()),
+        }
+    }
+    let listener = UnixListener::bind(path)?;
     std::thread::scope(|s| {
         for _ in 0..2 {
             s.spawn(|| {

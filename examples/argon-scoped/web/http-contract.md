@@ -8,7 +8,8 @@ source fields into these buffers once it identifies a single exchange.
 | Buffer | Meaning |
 | --- | --- |
 | request.method | HTTP method bytes |
-| request.path, request.query | Adapter-visible path and query, without the question mark |
+| request.path | Adapter-visible path with unreserved ASCII percent escapes decoded once |
+| request.path_raw, request.query | Adapter-visible path before this decoding and query without the question mark |
 | request.header.NAME, response.header.NAME | One buffer per observed value with a lowercase field name |
 | request.body, response.body | Complete identity body, up to 8 MiB each |
 | response.status | Decimal status |
@@ -18,7 +19,7 @@ source fields into these buffers once it identifies a single exchange.
 Scope each exchange separately. A catalog of field paths cannot establish
 that independently flattened request and response arrays belong together.
 The adapters exclude framing headers and the private request cookie.
-Use the same path representation as the application. Apache normalizes paths
+Range requests and partial responses are unsupported. Use the same path representation as the application. Apache normalizes paths
 before proxying, while HAR records the captured URL. Servers may also combine
 repeated headers or rewrite fields. Compare buffers before assuming parity.
 

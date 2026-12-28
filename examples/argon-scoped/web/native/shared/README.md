@@ -1,6 +1,6 @@
 # Shared sessions for native NGINX and Apache (v1)
 
-Historical measurements for ea0d106b2. See [v2](../recovery/README.md) for the current layout and recovery tests.
+Historical measurements for bf2cd43fa. See [v2](../recovery/README.md) for the current layout and recovery tests.
 
 The native modules now read and update a shared memory table. There is no
 session service, JSON exchange, network round trip or mutex on a lookup.
@@ -128,7 +128,7 @@ python3 -B web/failures.py
 
 ## Measurement
 
-Socket is the archived native build from f6103494a. Shared is the new native
+Socket is the archived native build from 36aabdb7b. Shared is the new native
 build. Rust proxy is the HTTP reference. The [long](long.jsonl) and
 [short](short.jsonl) runs repeat the [original workloads](../README.md#method)
 with these three versions in rotating order. The [session-only](session.jsonl)

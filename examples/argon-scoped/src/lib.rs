@@ -141,6 +141,7 @@ mod policy {
             let mut h = std::mem::take(&mut tx.h);
             if uri.authority().is_some()
                 || method == b"CONNECT"
+                || partial(&h)
                 || h.contains_key(UPGRADE)
                 || h.contains_key(TRAILER)
             {
@@ -174,7 +175,12 @@ mod policy {
     pub extern "C" fn ar_response(tx: &mut Tx, status: i32) -> i32 {
         run(|| {
             let h = &mut tx.h;
-            if h.contains_key(CONTENT_ENCODING) || h.contains_key(TRAILER) || reserved_cookie(h) {
+            if status == 206
+                || partial(h)
+                || h.contains_key(CONTENT_ENCODING)
+                || h.contains_key(TRAILER)
+                || reserved_cookie(h)
+            {
                 return Err(StatusCode::BAD_GATEWAY);
             }
             remove_hop(h).map_err(|_| StatusCode::BAD_GATEWAY)?;
@@ -225,6 +231,21 @@ mod policy {
             }
         }
 
+        #[test]
+        fn policy_boundaries() {
+            assert!(compile_policy(br#"{"request":[],"response":[],"response":[]}"#).is_err());
+            assert!(compile_policy(br#"{"request":[],"response":[],"other":[]}"#).is_err());
+            assert!(shared::names(br#"{"request":[{"id":"a|b"}],"response":[]}"#).is_err());
+            let mut h = HeaderMap::new();
+            h.insert(
+                CONNECTION,
+                HeaderValue::from_static("keep-alive, X-Inspect"),
+            );
+            assert_eq!(remove_hop(&mut h), Err(StatusCode::BAD_REQUEST));
+            let mut tx = Tx::default();
+            tx.h = h;
+            assert_eq!(ar_response(&mut tx, 200), 502);
+        }
         #[test]
         fn cookie_boundaries_and_origin_spoofing() {
             let mut tx = Tx::default();

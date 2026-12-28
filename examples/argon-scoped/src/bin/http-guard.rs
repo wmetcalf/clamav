@@ -52,6 +52,7 @@ async fn inspect(g: &Guard, req: Request<Incoming>) -> Result<Reply, StatusCode>
     let (mut parts, body) = req.into_parts();
     if parts.uri.authority().is_some()
         || parts.method == hyper::Method::CONNECT
+        || partial(&parts.headers)
         || parts.headers.contains_key(UPGRADE)
     {
         return Err(StatusCode::BAD_REQUEST);
@@ -91,10 +92,14 @@ async fn inspect(g: &Guard, req: Request<Incoming>) -> Result<Reply, StatusCode>
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let (mut p, b) = res.into_parts();
-    if reserved_cookie(&p.headers) || p.headers.contains_key(TRAILER) {
+    if p.status == StatusCode::PARTIAL_CONTENT
+        || partial(&p.headers)
+        || reserved_cookie(&p.headers)
+        || p.headers.contains_key(TRAILER)
+    {
         return Err(StatusCode::BAD_GATEWAY);
     }
-    remove_hop(&mut p.headers)?;
+    remove_hop(&mut p.headers).map_err(|_| StatusCode::BAD_GATEWAY)?;
     if p.headers.contains_key(CONTENT_ENCODING) {
         return Err(StatusCode::BAD_GATEWAY);
     }

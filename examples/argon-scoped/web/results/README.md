@@ -43,7 +43,7 @@ This is a local loopback HTTP test, without TLS, using a one-signature
 marker database and one scoped join. It is not production capacity testing.
 
 The baseline is 27f31b2d8 built in release mode. The worker reuses the same
-patched libclamav and Argon d10049c, substituting a C descriptor client for
+patched libclamav and Argon d10049c (historical local snapshot), substituting a C descriptor client for
 the shell wrapper. The combined version adds the Rust HTTP/1 guard with
 eight request rules and four response rules. All stacks use Ubuntu 24.04.
 NGINX uses one worker and ModSecurity v3, Apache uses the event MPM and

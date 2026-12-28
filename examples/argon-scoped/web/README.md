@@ -58,8 +58,7 @@ The example buffers up to 8 MiB per request and response and bounds concurrent
 connections to 16. It rejects encoded bodies, trailers and upgraded protocols.
 It is not intended for streaming, tunnels or arbitrary forward proxy traffic.
 Use a supervised service, a freshly created private socket directory at
-startup, and an isolated site per session table. The demo launcher assumes
-a new container and does not remove stale sockets on restart. The ClamAV
+startup, and an isolated site per session table. The worker locks its private runtime directory via scan.lock and reclaims a stale scan.sock after termination. The ClamAV
 time limit is 4.5 seconds and the client alarm is six seconds. The HTTP
 inspection timeout is eight seconds. These are not hard CPU limits on
 synchronous native code. A missing ModSecurity rule or helper invocation

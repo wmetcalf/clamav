@@ -34,3 +34,24 @@ else:
                 assert m["group"][0]=="bin" and m["key"]=="helper.dll" and m["left"]!=m["right"]
             if k=="duplicates":assert len({m['scope_id'] for m in r["matches"]})==2
     print("20 archives passed in both root orders")
+    # Only the central directory name changes. The local PE is still scanned.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = bytearray(Path("pair.zip").read_bytes())
+        raw[raw.index(b"PK\x01\x02") + 46] ^= 1
+        archive = Path(tmp) / "ambiguous-name.zip"
+        archive.write_bytes(raw)
+        p = subprocess.run([sys.argv[1], "test.ndb", sys.argv[2], archive],
+                           capture_output=True, text=True)
+        assert p.returncode == 2 and not json.loads(p.stdout)["correlation"]["complete"]
+        import zipfile
+        exe = Path("app.exe").read_bytes()
+        assert b"helper.dll\0" in exe
+        implicit = Path(tmp) / "implicit.zip"
+        with zipfile.ZipFile(implicit, "w") as z:
+            z.writestr("bin/app.exe", exe.replace(b"helper.dll\0", b"helper" + bytes(5)))
+            z.write("helper.dll", "bin/helper.dll")
+        p = subprocess.run([sys.argv[1], "test.ndb", sys.argv[2], implicit],
+                           capture_output=True, text=True)
+        result = json.loads(p.stdout)["correlation"]
+        assert result["complete"] and result["matches"][0]["key"] == "helper.dll"

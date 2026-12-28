@@ -2,7 +2,7 @@
 
 Both HTTP implementations evaluated the same twelve rules. Each test
 server runs [the same transaction assertions](../transactions.py). The
-49 cases exercise all 12 rule IDs through observable outcomes, including
+52 cases exercise all 12 rule IDs through observable outcomes, including
 indirect hits used for correlation. We check the expected status,
 approved body bytes, cookie transitions and absence of selected origin
 markers and headers on denial. This compares externally observable
@@ -12,7 +12,7 @@ page HTML. The earlier proxy-only report used 20 cases.
 * An origin counter stays untouched when a blocked request targets
   /never. A separate request checks the counter.
 * A marker after 65,530 bytes exercises a buffer boundary in both directions.
-  A 72,000-byte binary echo verifies body replay. Responses over 8 MiB
+  Fixed-length and chunked 72,000-byte echoes verify body replay. Responses over 8 MiB
   produce 502. The suite includes encoded request rejection.
 * A request hit and response content must coincide in the same transaction.
   The same response content is allowed on a different route.
@@ -27,7 +27,7 @@ page HTML. The earlier proxy-only report used 20 cases.
 The timed traffic is synthetic and uses fresh connections. It does not
 measure a production traffic mix or sustained session churn.
 
-## Original socket build outcomes at f6103494a
+## Original socket build outcomes at 36aabdb7b
 
 See the [shared-memory recovery tests](recovery/README.md) for the current tests.
 

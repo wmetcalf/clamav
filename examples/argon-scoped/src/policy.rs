@@ -167,6 +167,32 @@ fn reserved_cookie(h: &HeaderMap) -> bool {
     })
 }
 
+// Decode unreserved ASCII exactly once. Keep reserved delimiters encoded.
+fn path_bytes(path: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len());
+    let mut bytes = path.as_bytes();
+    while let Some((&first, rest)) = bytes.split_first() {
+        if first == b'%' && rest.len() >= 2 {
+            if let (Some(a), Some(b)) = (
+                (rest[0] as char).to_digit(16),
+                (rest[1] as char).to_digit(16),
+            ) {
+                let ch = (16 * a + b) as u8;
+                if ch.is_ascii_alphanumeric() || b"-._~".contains(&ch) {
+                    out.push(ch);
+                    bytes = &rest[2..];
+                    continue;
+                }
+            }
+        }
+        out.push(first);
+        bytes = rest;
+    }
+    out
+}
+fn partial(h: &HeaderMap) -> bool {
+    h.contains_key(RANGE) || h.contains_key(IF_RANGE) || h.contains_key(CONTENT_RANGE)
+}
 fn request_document(
     method: &[u8],
     uri: &hyper::Uri,
@@ -175,9 +201,10 @@ fn request_document(
     prior: &BTreeSet<String>,
 ) -> Document {
     let mut doc = Document::default();
+    doc.push_bytes_buffer("request.path", path_bytes(uri.path()));
     for (name, v) in [
         ("request.method", method),
-        ("request.path", uri.path().as_bytes()),
+        ("request.path_raw", uri.path().as_bytes()),
         ("request.query", uri.query().unwrap_or("").as_bytes()),
     ] {
         doc.push_bytes_buffer(name, v.to_vec());

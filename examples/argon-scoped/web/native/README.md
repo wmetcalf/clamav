@@ -64,13 +64,13 @@ See [validation and failure tests](validation.md).
 
 ## Reproduce the original comparison
 
-Check out 36aabdb7b for these historical results. For the updated build use the [new comparison](recovery/README.md).
+Use socket-baseline.sh from the current checkout to rebuild 36aabdb7b with the public dependency. For the updated build use the [new comparison](recovery/README.md).
 
 Start with the [web build prerequisites](../README.md#reproduce), including
 the Docker test image and a COLD path to the original scanner. Run from
 examples/argon-scoped with a disposable builder matching the runtime image.
-This comparison used ClamAV checkout d685aaba0 plus this patch and Argon
-Matrix d10049c. Neither service is exposed on the host.
+These historical timings used ClamAV checkout d685aaba0 plus this patch and Argon
+Matrix d10049c (local). For fresh builds follow the public revision in the parent example. Neither service is exposed on the host.
 
 ```bash
 set -eu
@@ -82,6 +82,7 @@ docker exec "$BUILDER" bash -ec 'apt-get update && DEBIAN_FRONTEND=noninteractiv
 bash build.sh --release --locked
 bash web/stage.sh
 bash web/native/build.sh
+python3 web/har_parity.py "$WORK/scanner/target/release/http-guard"
 python3 -B web/bench.py http native warm >"$WORK/short.jsonl"
 PANELS=http,get,session H=5000 python3 -B web/bench.py http native warm >"$WORK/long.jsonl"
 python3 web/report.py "$WORK/short.jsonl"

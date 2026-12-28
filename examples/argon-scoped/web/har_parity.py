@@ -59,3 +59,10 @@ with tempfile.TemporaryDirectory() as tmp:
     har.write_text(json.dumps({"log": {"entries": entries[:-1]}}))
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     print("HAR transaction isolation, markers, headers and incomplete capture passed")
+
+    oversized = pathlib.Path(tmp) / "oversized.json"
+    template = next(r for r in json.loads(rules.read_text())["request"] if r["id"] == "remember.first")
+    oversized.write_text(json.dumps({"request": [dict(template, id=f"remember.{i}") for i in range(257)],
+                                     "response": []}))
+    failure = subprocess.run([sys.argv[1], oversized, "--har", har], capture_output=True, text=True)
+    assert failure.returncode and "at most 256 session markers" in failure.stderr, failure.stderr

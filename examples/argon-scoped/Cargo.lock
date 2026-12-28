@@ -22,7 +22,9 @@ name = "argon-matrix"
 version = "0.1.2"
 dependencies = [
  "aho-corasick",
+ "base64",
  "fancy-regex",
+ "http",
  "memchr",
  "pcre2",
  "regex",
@@ -40,7 +42,6 @@ name = "argon-scoped-scan"
 version = "0.1.0"
 dependencies = [
  "argon-matrix",
- "base64",
  "cc",
  "http-body-util",
  "hyper",

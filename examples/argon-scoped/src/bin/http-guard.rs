@@ -1,5 +1,5 @@
 //! HTTP/1 inspection hop for the isolated, single-site example. No dynamic routing.
-use argon_matrix::{Document, RuleSet};
+use argon_matrix::RuleSet;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -22,10 +22,6 @@ use tokio::{
 };
 
 type Reply = Response<Full<Bytes>>;
-#[path = "../har.rs"]
-mod har;
-#[path = "../strict_json.rs"]
-mod strict_json;
 include!("../policy.rs");
 struct Guard {
     request: RuleSet,
@@ -138,11 +134,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &std::fs::read("/opt/argon/http.json")?,
         )?);
     }
-    let (request, reply) = compile_policy(&std::fs::read(
-        std::env::args_os().nth(1).ok_or("expected rules")?,
-    )?)?;
+    let bytes = std::fs::read(std::env::args_os().nth(1).ok_or("expected rules")?)?;
+    shared::names(&bytes)?;
+    let (request, reply) = compile_policy(&bytes)?;
     if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--har")) {
-        return har::replay(
+        return capture::replay(
             &request,
             &reply,
             std::env::args_os().nth(3).ok_or("expected HAR path")?,

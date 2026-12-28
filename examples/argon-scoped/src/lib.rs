@@ -1,7 +1,7 @@
 //! Native server adapter. Each opaque handle is owned by one request pool.
 //! See web/native/argon.h for the pointer and buffer lifetime contract.
-mod strict_json;
-use argon_matrix::{Document, RuleSet};
+
+use argon_matrix::RuleSet;
 use hyper::{header::*, StatusCode};
 use std::{
     collections::{BTreeSet, HashMap},

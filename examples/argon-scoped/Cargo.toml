@@ -5,8 +5,7 @@ edition = "2021"
 publish = false
 [dependencies]
 libc = "0.2"
-base64 = "0.22"
-argon-matrix = { path = "../argon-matrix" }
+argon-matrix = { path = "../argon-matrix", features = ["http-contract"] }
 object = { version = "0.37", default-features = false, features = ["read_core","pe","std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

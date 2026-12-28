@@ -11,7 +11,7 @@ Use Rust 1.89 or later for the worker file lock.
 
 This experimental Linux scanner uses libclamav callbacks. Build with the
 member-path accessor in this branch and Argon Matrix
-(d53188e273ac84870095149b0083efb6d3350279). It does not change stock clamscan or clamd policy. The standard
+(revision bd134de3371cd2f46d619b9df1405a0e7e2f9051, with the http-contract feature). It does not change stock clamscan or clamd policy. The standard
 ClamAV verdict and Argon findings are separate fields in each result.
 
 The engine and correlation plan load once per process. Every input path
@@ -31,14 +31,15 @@ order, delay imports, runtime loading or execution. Treat it as telemetry.
 
 ## Build and reproduce
 
-Start in this ClamAV tree. Supply the path to the public Argon checkout. The example includes its own archive join helper.
+Start in this ClamAV tree. Supply the path to the companion Argon HTTP checkout. The example includes its own archive join helper.
 Requires ClamAV build dependencies, Cargo, CMake, Python 3, x86_64 MinGW,
 Docker and Ubuntu 24.04 amd64 for the web harness.
 
 ```bash
 export CLAM_SRC=$PWD
 export ARGON_SRC=/absolute/path/to/argon-matrix
-git -C "$ARGON_SRC" checkout --detach d53188e273ac84870095149b0083efb6d3350279
+git -C "$ARGON_SRC" fetch https://github.com/wmetcalf/argon-matrix.git bd134de3371cd2f46d619b9df1405a0e7e2f9051
+git -C "$ARGON_SRC" checkout --detach bd134de3371cd2f46d619b9df1405a0e7e2f9051
 export WORK=$(mktemp -d)
 export CLAM_BUILD=$WORK/build
 cmake -S . -B "$CLAM_BUILD" -DENABLE_LIBCLAMAV_ONLY=ON -DENABLE_TESTS=OFF -DENABLE_UNRAR=OFF -DCMAKE_BUILD_TYPE=Release

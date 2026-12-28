@@ -51,3 +51,23 @@ UTF-8 or explicitly tagged base64. Unknown sizes, missing required bytes,
 unsupported content codings and capped scans report incomplete and cause a
 nonzero exit. A capture may already be redacted or transcoded. Matching byte
 counts alone cannot establish that it preserves the original traffic.
+
+## Source and ordered checks
+
+Argon Matrix now owns buffer names, normalization, policy loading and HAR
+replay through its optional http-contract feature. Server lifecycle, cookie
+issuance, blocking and session state stay here. Use the companion revision
+listed in the example README. The previous public revision lacks this feature.
+
+After building the native modules and exporting the benchmark environment,
+run from examples/argon-scoped with a disposable stage.
+
+```sh
+cmp web/http.json "$ARGON_SRC/examples/http.json"
+cmp web/exchanges.json "$ARGON_SRC/integrations/exchanges.json"
+MODULE_STAGE="$STAGE" bash web/trace-test.sh
+```
+
+This builds a disposable instrumented copy for serial loopback checks. It
+records ordered IDs per phase and checks origin status on both servers,
+with and without the proxy. Never deploy the instrumented copy.

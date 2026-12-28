@@ -1,4 +1,6 @@
-# Shared sessions for native NGINX and Apache
+# Shared sessions for native NGINX and Apache (v1)
+
+Historical measurements for ea0d106b2. See [v2](../recovery/README.md) for the current layout and recovery tests.
 
 The native modules now read and update a shared memory table. There is no
 session service, JSON exchange, network round trip or mutex on a lookup.

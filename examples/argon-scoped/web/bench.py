@@ -51,7 +51,9 @@ def execute(d, cmd):
 def setup(d, app, mode):
     docker(
         "cp",
-        os.environ["SOCKET_STAGE"] if mode == "socket" else stage,
+        os.environ["SOCKET_STAGE"]
+        if mode == "socket"
+        else (os.environ["PREV"] if mode == "prev" else stage),
         d + ":/opt/argon",
     )
     docker("cp", os.environ["WORK"] + "/benign", d + ":/fixtures")
@@ -66,14 +68,14 @@ def setup(d, app, mode):
             d,
             "for i in {1..100};do test ! -S /run/argon/scan.sock || exit 0;sleep .05;done;exit 1",
         )
-    if mode in ("native", "socket"):
+    if mode in ("native", "socket", "prev"):
         execute(
             d,
             """sed -i '1i load_module /opt/argon/ngx_http_argon_module.so;' /opt/argon/nginx.conf
 sed -i '/location /i proxy_set_header Cookie $http_cookie; proxy_set_header Accept-Encoding "";' /opt/argon/nginx.conf
 sed -i '1i LoadModule argon_module /opt/argon/mod_argon.so' /opt/argon/apache.conf""",
         )
-    if mode == "native":
+    if mode in ("native", "prev"):
         docker("exec", "-u", "www-data", d, "/opt/argon/http-guard", "--init-sessions")
     if mode == "socket":
         docker("exec", "-d", "-u", "www-data", d, "/opt/argon/http-guard", "--sessions")
@@ -124,7 +126,18 @@ def measure(client, d, app, mode, panel, n, run):
 
     def load(size):
         return json.loads(
-            docker("exec", client, "python3", "/load.py", port, size, 4, panel, mode)
+            docker(
+                "exec",
+                client,
+                "python3",
+                "/load.py",
+                port,
+                size,
+                4,
+                panel,
+                mode,
+                os.environ.get("LOAD_MODE", "original"),
+            )
         )
 
     assert load(40)["errors"] == 0
@@ -188,7 +201,7 @@ def main():
                                 + '/" /opt/argon/verify.py >/tmp/check.py;python3 /tmp/check.py web',
                             )
                             print(app, mode, script, file=sys.stderr)
-                        if mode in ("http", "native", "socket") and i == 0:
+                        if mode in ("http", "native", "socket", "prev") and i == 0:
                             print(
                                 execute(
                                     d,

@@ -1,9 +1,9 @@
 #!/bin/bash
-# Stage the pre-shared-memory build in an isolated directory. Run from examples/argon-scoped.
+# Stage a previous native build in an isolated directory. Run from examples/argon-scoped.
 set -euo pipefail
 : "${CLAM_SRC:?}" "${CLAM_BUILD:?}" "${WORK:?}" "${SOCKET_STAGE:?}" "${BUILDER:?}"
 base=$(mktemp -d "$WORK/socket.XXXXXXXX")
-git -C "$CLAM_SRC" archive f6103494a examples/argon-scoped | tar -xC "$base"
+git -C "$CLAM_SRC" archive "${BASE_REV:-f6103494a}" examples/argon-scoped | tar -xC "$base"
 ln -s "$CLAM_SRC/libclamav" "$base/libclamav"
 ln -s "$CLAM_SRC/certs" "$base/certs"
 export WORK="$base/work" CLAM_SRC="$base" STAGE="$SOCKET_STAGE"

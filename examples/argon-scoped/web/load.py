@@ -107,7 +107,17 @@ def run(i):
 
 with concurrent.futures.ThreadPoolExecutor(clients) as pool:
     start = time.perf_counter()
-    results = list(pool.map(run, range(count)))
+    if len(sys.argv) > 6 and sys.argv[6] == "loops":
+        # A persistent client thread owns each stream of new connections.
+        # Avoid allocating one Python Future per request under measurement.
+        def client_loop(index):
+            return [run(i) for i in range(index, count, clients)]
+
+        results = [
+            item for batch in pool.map(client_loop, range(clients)) for item in batch
+        ]
+    else:
+        results = list(pool.map(run, range(count)))
     elapsed = time.perf_counter() - start
 times = sorted(x for x, _, _ in results)
 print(

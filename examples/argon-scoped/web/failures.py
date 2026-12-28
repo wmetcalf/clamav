@@ -61,7 +61,7 @@ with sandbox("none") as client:
                 setup(d, app, "native")
                 execute(
                     d,
-                    "test ! -e /run/argon/session.sock && test -s /run/argon/sessions.v1",
+                    "test ! -e /run/argon/session.sock && test -s /run/argon/sessions.v2",
                 )
                 # An accidental second initialization must leave live sessions intact.
                 assert post("-D /tmp/headers -d ok", d=d, route="begin") == "204"

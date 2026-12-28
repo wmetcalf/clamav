@@ -29,7 +29,7 @@ measure a production traffic mix or sustained session churn.
 
 ## Original socket build outcomes at f6103494a
 
-See the [shared-memory follow-up](shared/README.md) for the current tests.
+See the [shared-memory recovery tests](recovery/README.md) for the current tests.
 
 Both suites completed with zero unexpected statuses across 241,200 timed
 requests, including 3,600 upload denials and 12,000 session denials.

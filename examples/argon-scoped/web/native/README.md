@@ -1,6 +1,6 @@
 # In-process HTTP inspection
 
-**Current implementation** — [Shared-memory session results and reproduction](shared/README.md).
+**Current implementation** — [Apache POST measurements and crash recovery](recovery/README.md).
 The timing tables below describe the original socket build at f6103494a.
 
 These experimental modules use the same [Argon rules](../http.json) as the
@@ -55,7 +55,7 @@ See [validation and failure tests](validation.md).
   File reads and matching can stall an event loop. Session lookups no
   longer call a service. Upload scanning still uses its own worker socket.
 * The web modules require a private tmpfs table scoped to one site and
-  policy generation. See [lifecycle and limits](shared/README.md).
+  policy generation. See [lifecycle and limits](recovery/README.md).
   A client can drop its cookie. Sessions are advisory. Blocking a response
   cannot undo origin side effects.
 * The code is a benchmark prototype. Native modules share the web server's
@@ -64,7 +64,7 @@ See [validation and failure tests](validation.md).
 
 ## Reproduce the original comparison
 
-Check out f6103494a for these historical results. For the updated build use the [new comparison](shared/README.md).
+Check out f6103494a for these historical results. For the updated build use the [new comparison](recovery/README.md).
 
 Start with the [web build prerequisites](../README.md#reproduce), including
 the Docker test image and a COLD path to the original scanner. Run from

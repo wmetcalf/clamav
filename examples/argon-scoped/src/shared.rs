@@ -1,6 +1,7 @@
 // Linux, one private tmpfs file per site and policy generation.
 // The file is created before workers start and must never be truncated in use.
 use std::{
+    cell::UnsafeCell,
     collections::BTreeSet,
     fs::OpenOptions,
     io::{self, Read, Write},
@@ -8,18 +9,69 @@ use std::{
     path::Path,
     sync::atomic::{AtomicU64 as Word, Ordering::SeqCst},
 };
-pub const PATH: &str = "/run/argon/sessions.v1";
+pub const PATH: &str = "/run/argon/sessions.v2";
 const N: usize = super::MAX_SESSIONS;
 const WORDS: usize = 4;
 const TTL_NS: u64 = super::TTL.as_nanos() as u64;
 const RETRIES: usize = 64;
+// Only writers take this process-shared robust mutex. A dead writer
+// leaves the active image intact, even if killed during owner recovery.
 #[repr(C, align(64))]
 struct Slot {
     version: Word,
+    lock: UnsafeCell<libc::pthread_mutex_t>,
+    images: [Image; 2],
+}
+#[repr(C)]
+struct Image {
     expires: Word,
     hi: Word,
     lo: Word,
     bits: [Word; WORDS],
+}
+// SAFETY: shared data is atomic. Only pthread functions access the lock
+// after initialization, and the mutex lives at a stable mapped address.
+unsafe impl Sync for Slot {}
+struct Writer<'a>(&'a Slot);
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        // SAFETY: constructed only by the thread which acquired this lock.
+        unsafe {
+            libc::pthread_mutex_unlock(self.0.lock.get());
+        }
+    }
+}
+fn pthread(code: i32) -> io::Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(code))
+    }
+}
+fn init_slots(slots: &[Slot]) -> io::Result<()> {
+    // SAFETY: before any worker can attach. Each mutex is initialized in
+    // place exactly once; mapping and attribute lifetimes cover all calls.
+    unsafe {
+        let mut attr = std::mem::MaybeUninit::uninit();
+        pthread(libc::pthread_mutexattr_init(attr.as_mut_ptr()))?;
+        let attr = attr.as_mut_ptr();
+        let result = (|| {
+            pthread(libc::pthread_mutexattr_setpshared(
+                attr,
+                libc::PTHREAD_PROCESS_SHARED,
+            ))?;
+            pthread(libc::pthread_mutexattr_setrobust(
+                attr,
+                libc::PTHREAD_MUTEX_ROBUST,
+            ))?;
+            for slot in slots {
+                pthread(libc::pthread_mutex_init(slot.lock.get(), attr))?;
+            }
+            Ok(())
+        })();
+        libc::pthread_mutexattr_destroy(attr);
+        result
+    }
 }
 const SIZE: usize = N * std::mem::size_of::<Slot>();
 fn unavailable() -> io::Error {
@@ -46,10 +98,20 @@ pub fn create(path: &Path, cfg: &[u8]) -> io::Result<()> {
     names(cfg)?;
     let mut f = OpenOptions::new()
         .write(true)
+        .read(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
     f.write_all(&vec![0; SIZE])?;
+    // The policy footer is written last. Incomplete initialization leaves
+    // a short file which cannot pass attach's length check.
+    let slots = map_slots(&f)?;
+    let result = init_slots(slots);
+    // SAFETY: this initializer owns the mapping and never uses it again.
+    unsafe {
+        libc::munmap(slots.as_ptr().cast_mut().cast(), SIZE);
+    }
+    result?;
     f.write_all(cfg)
 }
 
@@ -65,6 +127,24 @@ pub fn now() -> io::Result<u64> {
     Ok(t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64)
 }
 
+fn map_slots(f: &std::fs::File) -> io::Result<&'static [Slot]> {
+    // SAFETY: file size checked, page-aligned shared mapping; no resize.
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            SIZE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED | libc::MAP_POPULATE,
+            f.as_raw_fd(),
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return Err(io::Error::last_os_error());
+    }
+    let slots = unsafe { std::slice::from_raw_parts(ptr.cast::<Slot>(), N) };
+    Ok(slots)
+}
 pub struct Table {
     slots: &'static [Slot],
     ids: Vec<String>,
@@ -91,21 +171,7 @@ impl Table {
         if stored != cfg {
             return Err(unavailable());
         }
-        // SAFETY: file size checked, page-aligned shared mapping; no unmap or resize.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                SIZE,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED | libc::MAP_POPULATE,
-                f.as_raw_fd(),
-                0,
-            )
-        };
-        if ptr == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        let slots = unsafe { std::slice::from_raw_parts(ptr.cast::<Slot>(), N) };
+        let slots = map_slots(&f)?;
         Ok(Self { slots, ids })
     }
 
@@ -151,7 +217,7 @@ impl Table {
             bits[i / 64] |= 1u64 << (i % 64);
         }
         if let Some(key) = parse(token) {
-            // A failed CAS means another writer made progress. Re-read and
+            // A busy writer or stale version requires a fresh snapshot. Re-read and
             // union only the missing bits. Charge contention to one bounded
             // budget for this commit rather than failing on a short read race.
             let mut contention = None;
@@ -206,64 +272,95 @@ struct Snapshot {
     bits: [u64; WORDS],
 }
 impl Slot {
-    // Even versions are complete. Readers never wait on IPC or a mutex. Bound
-    // retries so a preempted or dead writer cannot stall the event loop.
     fn snapshot(&self) -> io::Result<Snapshot> {
         for _ in 0..RETRIES {
             let version = self.version.load(SeqCst);
-            if version & 1 == 0 {
-                let snap = Snapshot {
-                    version,
-                    expires: self.expires.load(SeqCst),
-                    key: ((self.hi.load(SeqCst) as u128) << 64) | self.lo.load(SeqCst) as u128,
-                    bits: std::array::from_fn(|i| self.bits[i].load(SeqCst)),
-                };
-                if version == self.version.load(SeqCst) {
-                    return Ok(snap);
-                }
+            let data = &self.images[(version & 1) as usize];
+            let snap = Snapshot {
+                version,
+                expires: data.expires.load(SeqCst),
+                key: ((data.hi.load(SeqCst) as u128) << 64) | data.lo.load(SeqCst) as u128,
+                bits: std::array::from_fn(|i| data.bits[i].load(SeqCst)),
+            };
+            if version == self.version.load(SeqCst) {
+                return Ok(snap);
             }
-            std::hint::spin_loop()
         }
         Err(unavailable())
     }
-    // The token and expiry never change on a hit. Do not touch those
-    // words or publish an odd version for an idempotent update.
+
     fn merge(&self, snap: Snapshot, add: [u64; WORDS]) -> bool {
-        let missing: [u64; WORDS] = std::array::from_fn(|i| add[i] & !snap.bits[i]);
-        if missing == [0; WORDS] {
-            return true;
-        }
-        let v = snap.version;
-        if self
-            .version
-            .compare_exchange(v, v.wrapping_add(1), SeqCst, SeqCst)
-            .is_err()
-        {
-            return false;
-        }
-        for ((word, old), new) in self.bits.iter().zip(snap.bits).zip(missing) {
-            if new != 0 {
-                word.store(old | new, SeqCst);
+        let merged = std::array::from_fn(|i| snap.bits[i] | add[i]);
+        merged == snap.bits || self.replace(snap.version, snap.key, snap.expires, merged)
+    }
+    fn try_writer(&self) -> Option<Writer<'_>> {
+        // SAFETY: the mutex was initialized in this shared file. On owner
+        // death only the unpublished image may be incomplete. The next
+        // publication overwrites that image in full before changing version.
+        unsafe {
+            let lock = self.lock.get();
+            match libc::pthread_mutex_trylock(lock) {
+                0 => Some(Writer(self)),
+                libc::EOWNERDEAD => {
+                    let guard = Writer(self);
+                    (libc::pthread_mutex_consistent(lock) == 0).then_some(guard)
+                }
+                _ => None,
             }
         }
-        self.version.store(v.wrapping_add(2), SeqCst);
-        true
     }
     fn replace(&self, v: u64, key: u128, expires: u64, bits: [u64; WORDS]) -> bool {
-        if self
-            .version
-            .compare_exchange(v, v.wrapping_add(1), SeqCst, SeqCst)
-            .is_err()
-        {
+        let Some(_guard) = self.try_writer() else {
+            return false;
+        };
+        if self.version.load(SeqCst) != v {
             return false;
         }
-        self.expires.store(expires, SeqCst);
-        self.hi.store((key >> 64) as u64, SeqCst);
-        self.lo.store(key as u64, SeqCst);
-        for (word, b) in self.bits.iter().zip(bits) {
-            word.store(b, SeqCst)
+        let next = v.wrapping_add(1);
+        let target = &self.images[(next & 1) as usize];
+        target.expires.store(expires, SeqCst);
+        target.hi.store((key >> 64) as u64, SeqCst);
+        target.lo.store(key as u64, SeqCst);
+        for (i, b) in bits.into_iter().enumerate() {
+            target.bits[i].store(b, SeqCst);
+            #[cfg(test)]
+            if i == 1 {
+                crash_point("partial")
+            }
         }
-        self.version.store(v.wrapping_add(2), SeqCst);
+        self.version.store(next, SeqCst);
+        #[cfg(test)]
+        crash_point("published");
         true
+    }
+}
+#[cfg(test)]
+pub(super) static INJECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+fn crash_point(point: &str) {
+    // Keep file and environment queries out of ordinary contention tests.
+    if !INJECT.load(SeqCst) {
+        return;
+    }
+
+    // Test cdylib only. A single-use file in the disposable server's
+    // private directory lets the harness interrupt a real worker.
+    let armed = "/run/argon/test-kill";
+    let server = std::env::current_exe()
+        .ok()
+        .is_some_and(|p| p.ends_with("nginx") || p.ends_with("apache2"));
+    let fire = server
+        && std::fs::read_to_string(armed)
+            .as_deref()
+            .is_ok_and(|s| s == point)
+        && std::fs::remove_file(armed).is_ok();
+    if fire || std::env::var("ARGON_TEST_KILL").as_deref() == Ok(point) {
+        if fire {
+            std::fs::write("/run/argon/victim", std::process::id().to_string()).unwrap();
+        }
+        unsafe {
+            libc::raise(libc::SIGKILL);
+        }
     }
 }

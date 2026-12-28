@@ -2,16 +2,13 @@ use super::*;
 
 fn table() -> Table {
     let ids = (0..256).map(|i| format!("remember.{i:03}")).collect();
+    // A zeroed, suitably aligned allocation like the new tmpfs file.
+    // Match a newly created mapping and initialize mutexes after allocation.
     let slots = (0..N)
-        .map(|_| Slot {
-            version: Word::new(0),
-            expires: Word::new(0),
-            hi: Word::new(0),
-            lo: Word::new(0),
-            bits: Default::default(),
-        })
+        .map(|_| unsafe { std::mem::zeroed::<Slot>() })
         .collect::<Vec<_>>()
         .leak();
+    init_slots(slots).unwrap();
     Table { slots, ids }
 }
 
@@ -46,7 +43,7 @@ fn full_and_reused_slots() {
 }
 
 #[test]
-fn collisions_wrap_and_interrupted_write_fails_closed() {
+fn collisions_wrap_and_busy_writer_does_not_block_readers() {
     let t = table();
     let k = (N - 1) as u128;
     let next = k + N as u128;
@@ -54,10 +51,10 @@ fn collisions_wrap_and_interrupted_write_fails_closed() {
     assert!(t.slots[0].replace(0, next, 30, [2, 0, 0, 0]));
     let id = format!("{next:032x}");
     assert_eq!(t.lookup(&id, 11).unwrap(), markers(1));
-    assert!(t.slots[N - 1].replace(2, k + 2 * N as u128, 40, [4, 0, 0, 0]));
+    assert!(t.slots[N - 1].replace(1, k + 2 * N as u128, 40, [4, 0, 0, 0]));
     assert_eq!(t.lookup(&id, 12).unwrap(), markers(1));
-    t.slots[0].version.store(3, SeqCst);
-    assert!(t.lookup(&id, 12).is_err());
+    let _guard = t.slots[0].try_writer().unwrap();
+    assert_eq!(t.lookup(&id, 12).unwrap(), markers(1));
 }
 
 #[test]
@@ -96,4 +93,42 @@ fn config_and_concurrent_updates() {
     });
     std::fs::remove_file(path).unwrap();
     assert_eq!(t.lookup(&id, 3).unwrap().len(), 256);
+}
+
+#[test]
+fn killed_writer() {
+    use std::os::unix::process::ExitStatusExt;
+    let cfg = br#"{"request":[{"id":"remember.000"}],"response":[]}"#;
+    if let Ok(path) = std::env::var("ARGON_TEST_FILE") {
+        INJECT.store(true, SeqCst);
+        let t = Table::attach(Path::new(&path), cfg).unwrap();
+        let slot = &t.slots[0];
+        let old = slot.snapshot().unwrap();
+        slot.replace(old.version, 4096, 100, [5, 6, 7, 8]);
+        panic!("writer did not die")
+    }
+    let path = std::env::temp_dir().join(format!("argon-kill-{}", std::process::id()));
+    create(&path, cfg).unwrap();
+    let t = Table::attach(&path, cfg).unwrap();
+    let slot = &t.slots[0];
+    assert!(slot.replace(0, 8192, 50, [1, 2, 3, 4]));
+    for point in ["partial", "partial", "published"] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "policy::shared::tests::killed_writer"])
+            .env("ARGON_TEST_FILE", &path)
+            .env("ARGON_TEST_KILL", point)
+            .status()
+            .unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        let snap = slot.snapshot().unwrap();
+        let expected = if point == "published" {
+            (4096, 100, [5, 6, 7, 8])
+        } else {
+            (8192, 50, [1, 2, 3, 4])
+        };
+        assert_eq!((snap.key, snap.expires, snap.bits), expected);
+    }
+    assert!(slot.replace(2, 4096, 120, [9; 4]));
+    assert_eq!(slot.snapshot().unwrap().bits, [9; 4]);
+    std::fs::remove_file(path).unwrap();
 }

@@ -39,6 +39,8 @@ mod policy {
     static ENGINE: OnceLock<Option<Engine>> = OnceLock::new();
     #[no_mangle]
     pub extern "C" fn ar_init() -> i32 {
+        #[cfg(test)]
+        shared::INJECT.store(true, std::sync::atomic::Ordering::SeqCst);
         run(|| {
             ENGINE
                 .get_or_init(|| {
@@ -164,7 +166,7 @@ mod policy {
                 doc.push_bytes_buffer(name, v.to_vec());
             }
             headers(&mut doc, "request", &h);
-            doc.push_bytes_buffer("request.body", tx.body.clone());
+            doc.push_bytes_buffer("request.body", std::mem::take(&mut tx.body));
             for id in &tx.prior {
                 doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
             }

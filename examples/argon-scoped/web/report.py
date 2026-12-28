@@ -12,22 +12,32 @@ with open(sys.argv[1]) as measurements:
         assert r["errors"] == 0
         rows[r["panel"], r["server"], r["mode"]].append(r)
 panels = list(dict.fromkeys(k[0] for k in rows))
-native = any(k[2] == "native" for k in rows)
-modes = ["http", "native", "warm"] if native else ["cold", "warm", "http"]
-if any(k[2] == "socket" for k in rows):
-    modes = ["socket", "native", "http"]
-paired = {k[2] for k in rows} == {"socket", "native"}
-if paired:
-    modes = ["socket", "native"]
-    assert panels in (["session"], ["http", "get", "session"])
-rounds = 4 if paired else 3
+versions = {k[2] for k in rows}
 servers = ["nginx", "apache"]
-if (
-    paired
-    and panels == ["http", "get", "session"]
-    and {k[1] for k in rows} == {"nginx"}
-):
-    servers = ["nginx"]
+rounds = 3
+if versions == {"prev", "native"}:
+    assert panels == ["session"]
+    rounds = 4
+    modes = ["prev", "native"]
+elif versions == {"socket", "prev", "native"}:
+    assert panels == ["http"]
+    servers = ["apache"]
+    modes = ["socket", "prev", "native"]
+elif versions == {"socket", "native"}:
+    modes = ["socket", "native"]
+    rounds = 4
+    if panels == ["http", "get"]:
+        servers = ["apache"]
+    elif panels == ["http", "get", "session"]:
+        servers = ["nginx"]
+    else:
+        assert panels == ["session"]
+elif "socket" in versions:
+    modes = ["socket", "native", "http"]
+elif "native" in versions:
+    modes = ["http", "native", "warm"]
+else:
+    modes = ["cold", "warm", "http"]
 assert len(rows) == len(panels) * len(servers) * len(modes)
 for panel in panels:
     print(
@@ -67,7 +77,10 @@ for panel in panels:
             name = {
                 "cold": "Original",
                 "http": "Rust proxy",
-                "native": "Shared" if "socket" in modes else "Native",
+                "native": "Shared v2"
+                if "prev" in modes
+                else ("Shared" if "socket" in modes else "Native"),
+                "prev": "Shared v1",
                 "socket": "Socket",
                 "warm": "Upload only",
             }[mode]

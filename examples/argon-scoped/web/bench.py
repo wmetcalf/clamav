@@ -23,6 +23,11 @@ def sandbox(network):
     d = docker("run", "--network", network, "-d", image, "sleep", "1800")
     try:
         yield d
+    except Exception:
+        print(
+            execute(d, "tail -10 /tmp/*errors.log 2>/dev/null || true"), file=sys.stderr
+        )
+        raise
     finally:
         docker("rm", "-f", d)
 
@@ -44,6 +49,18 @@ def setup(d, app, mode):
         execute(
             d,
             "for i in {1..100};do test ! -S /run/argon/scan.sock || exit 0;sleep .05;done;exit 1",
+        )
+    if mode == "native":
+        execute(
+            d,
+            """sed -i '1i load_module /opt/argon/ngx_http_argon_module.so;' /opt/argon/nginx.conf
+sed -i '/location /i proxy_set_header Cookie $http_cookie; proxy_set_header Accept-Encoding "";' /opt/argon/nginx.conf
+sed -i '1i LoadModule argon_module /opt/argon/mod_argon.so' /opt/argon/apache.conf""",
+        )
+        docker("exec", "-d", "-u", "www-data", d, "/opt/argon/http-guard", "--sessions")
+        execute(
+            d,
+            "for i in {1..100};do test ! -S /run/argon/session.sock || exit 0;sleep .05;done;exit 1",
         )
     if mode == "http":
         execute(d, "sed -i 's/8183/8184/g' /opt/argon/{nginx,apache}.conf")
@@ -88,7 +105,7 @@ def measure(client, d, app, mode, panel, n, run):
 
     def load(size):
         return json.loads(
-            docker("exec", client, "python3", "/load.py", port, size, 4, panel)
+            docker("exec", client, "python3", "/load.py", port, size, 4, panel, mode)
         )
 
     assert load(40)["errors"] == 0
@@ -151,7 +168,7 @@ def main():
                                 + '/" /opt/argon/verify.py >/tmp/check.py;python3 /tmp/check.py web',
                             )
                             print(app, mode, script, file=sys.stderr)
-                        if mode == "http" and i == 0:
+                        if mode in ("http", "native") and i == 0:
                             print(
                                 execute(
                                     d,
@@ -160,18 +177,17 @@ def main():
                                 ),
                                 file=sys.stderr,
                             )
-                        measure(
-                            client,
-                            d,
-                            app,
-                            mode,
-                            "upload",
-                            int(os.getenv("N", "400")),
-                            i,
-                        )
-                        measure(
-                            client, d, app, mode, "http", int(os.getenv("H", "1000")), i
-                        )
+                        sizes = {
+                            "upload": 400,
+                            "http": 1000,
+                            "get": 5000,
+                            "session": 2000,
+                        }
+                        for panel in os.getenv("PANELS", "upload,http").split(","):
+                            n = int(os.getenv(panel[0].upper(), sizes[panel]))
+                            if panel == "upload":
+                                n = int(os.getenv("N", n))
+                            measure(client, d, app, mode, panel, n, i)
                         execute(d, 'test -z "$(ls -A /var/tmp/argon)"')
 
 

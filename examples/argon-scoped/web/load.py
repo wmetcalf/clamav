@@ -42,6 +42,18 @@ deny = {
     "deep",
     "ambiguous",
 }
+if panel == "session":
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    c.request("POST", "/begin", b"")
+    r = c.getresponse()
+    r.read()
+    cookie = r.getheader("set-cookie", "").split(";")[0]
+    assert r.status == 204
+    if sys.argv[5] == "warm":
+        cookie = "__Host-argon=" + "0" * 32
+    else:
+        assert cookie.startswith("__Host-argon=")
+    c.close()
 data = []
 for name in names:
     if panel == "upload":
@@ -59,6 +71,18 @@ for name in names:
                 403 if name in deny else 204,
             )
         )
+    elif panel == "session":
+        blocked = len(data) % 2 == 0
+        data.append(
+            (
+                "/finish" if blocked else "/followup",
+                b"",
+                {"Cookie": cookie},
+                403 if blocked and sys.argv[5] != "warm" else 204,
+            )
+        )
+    elif panel == "get":
+        data.append(("/ordinary?item=" + name, None, {}, 204))
     else:
         data.append(
             (
@@ -74,7 +98,7 @@ def run(i):
     path, b, h, want = data[i % len(data)]
     t = time.perf_counter_ns()
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
-    c.request("POST", path, b, h)
+    c.request("GET" if panel == "get" else "POST", path, b, h)
     r = c.getresponse()
     r.read()
     c.close()

@@ -3,7 +3,7 @@
 import pathlib
 import time
 
-from bench import docker, execute, sandbox, setup
+from bench import docker, execute, sandbox, setup, stage
 
 
 def stop(d, exe):
@@ -54,3 +54,23 @@ with sandbox("none") as client:
                 "HTTP inspection unavailable",
                 upstream,
             )
+
+        # Older stages may contain only the proxy.
+        if (stage / "libargon_http.so").exists():
+            with sandbox("container:" + client) as d:
+                setup(d, app, "native")
+                stop(d, "http-guard")
+                assert post("-d ok", d=d) == "204"
+                assert post("-d ok -H 'X-Inspect: argon-header-marker'", d=d) == "403"
+                assert (
+                    post("-d ok -H 'Cookie: __Host-argon=" + "1" * 32 + "'", d=d)
+                    == "503"
+                )
+                assert (
+                    execute(
+                        d,
+                        f"curl --max-time 10 -so /dev/null -w '%{{http_code}}' -d ok http://127.0.0.1:{port}/begin",
+                    )
+                    == "503"
+                )
+                print(app, "native session lookup and commit failed closed")

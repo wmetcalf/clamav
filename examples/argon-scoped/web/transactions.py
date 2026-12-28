@@ -16,12 +16,13 @@ def post(path, want, h=None, b=b"", expected=b""):
     payload = r.read()
     c.close()
     assert status == want, (path, status, want, payload[:100])
-    if want != 403:
+    if want < 400:
         assert payload == expected, (path, payload)
     else:
         assert (
             b"ARGON_RESPONSE_MARKER" not in payload and b"CROSS_MARKER" not in payload
         )
+        assert not r.getheader("X-Example") and not r.getheader("Set-Cookie")
     n += 1
     return r.getheader("set-cookie", "").split(";")[0]
 
@@ -50,4 +51,27 @@ post("/followup", 204, {"Cookie": cookie})
 post("/finish", 204, {"Cookie": issued})
 post("/finish", 400, {"Cookie": cookie + "; " + cookie})
 post("/", 204, {"X-Other": "argon-header-marker"})
+post("/never", 403, {"X-Inspect": "argon-header-marker"})
+post("/proof", 200, expected=b"untouched")
+post(
+    "/echo",
+    200,
+    {"Content-Type": "application/octet-stream"},
+    b"bytes\x00" * 12000,
+    b"bytes\x00" * 12000,
+)
+post("/long", 403)
+post("/cookies", 200, {"Cookie": cookie + "; ordinary=abc"}, expected=b"ordinary=abc")
+post("/cookies", 200, {"Cookie": cookie}, expected=b"absent")
+post("/oversize", 502)
+post("/", 415, {"Content-Encoding": "gzip"}, b"unencoded")
+post(
+    "/echo",
+    403,
+    {"Content-Type": "application/octet-stream"},
+    b"x" * 65530 + b"ARGON_BODY_MARKER",
+)
+for _ in range(10):
+    post("/finish", 403, {"Cookie": cookie})
+    post("/finish", 204, {"Cookie": issued})
 print(port, n, "transaction tests passed")

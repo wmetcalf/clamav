@@ -1,5 +1,7 @@
 # Persistent uploads and HTTP correlation
 
+See also the [native NGINX and Apache comparison](native/README.md).
+
 This Linux prototype uses the same two ModSecurity connectors as the original
 upload experiment. It has two independent components.
 

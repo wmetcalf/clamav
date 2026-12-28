@@ -46,6 +46,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "object",
+ "serde",
  "serde_json",
  "tokio",
 ]

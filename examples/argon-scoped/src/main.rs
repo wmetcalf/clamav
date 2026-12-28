@@ -1,4 +1,6 @@
-use argon_matrix::scoped::{Fact, Plan, Session};
+mod scoped;
+mod strict_json;
+use scoped::{Fact, Plan, Session};
 use object::{
     read::pe::{ImageNtHeaders, PeFile, PeFile32, PeFile64},
     FileKind, LittleEndian as LE, Object, ObjectKind,

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 [dependencies]
+libc = "0.2"
 argon-matrix = { path = "../argon-matrix" }
 object = { version = "0.37", default-features = false, features = ["read_core","pe","std"] }
 serde_json = "1"

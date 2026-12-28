@@ -1,4 +1,4 @@
-"""Summarize three balanced runs. Reject incomplete or mismatched results."""
+"""Summarize balanced runs. Reject incomplete or mismatched results."""
 
 import json
 import statistics as st
@@ -14,7 +14,21 @@ with open(sys.argv[1]) as measurements:
 panels = list(dict.fromkeys(k[0] for k in rows))
 native = any(k[2] == "native" for k in rows)
 modes = ["http", "native", "warm"] if native else ["cold", "warm", "http"]
-assert len(rows) == len(panels) * 2 * len(modes)
+if any(k[2] == "socket" for k in rows):
+    modes = ["socket", "native", "http"]
+paired = {k[2] for k in rows} == {"socket", "native"}
+if paired:
+    modes = ["socket", "native"]
+    assert panels in (["session"], ["http", "get", "session"])
+rounds = 4 if paired else 3
+servers = ["nginx", "apache"]
+if (
+    paired
+    and panels == ["http", "get", "session"]
+    and {k[1] for k in rows} == {"nginx"}
+):
+    servers = ["nginx"]
+assert len(rows) == len(panels) * len(servers) * len(modes)
 for panel in panels:
     print(
         "### "
@@ -30,10 +44,10 @@ for panel in panels:
         "| Server | Version | CPU ms/request | CPU saved | Requests/s | Rate change | Peak MiB | p50 ms | p95 ms | p99 ms |"
     )
     print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
-    for app in ["nginx", "apache"]:
+    for app in servers:
         for mode in modes:
             rs = rows[panel, app, mode]
-            assert sorted(r["run"] for r in rs) == [0, 1, 2]
+            assert sorted(r["run"] for r in rs) == list(range(rounds))
             half_blocked = panel == "upload" or (panel == "session" and mode != "warm")
             assert len({r["count"] for r in rs + rows[panel, app, modes[0]]}) == 1
             assert all(
@@ -53,7 +67,8 @@ for panel in panels:
             name = {
                 "cold": "Original",
                 "http": "Rust proxy",
-                "native": "Native",
+                "native": "Shared" if "socket" in modes else "Native",
+                "socket": "Socket",
                 "warm": "Upload only",
             }[mode]
             print(

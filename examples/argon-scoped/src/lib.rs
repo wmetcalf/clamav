@@ -4,8 +4,7 @@ use argon_matrix::{Document, RuleSet};
 use hyper::{header::*, StatusCode};
 use std::{
     collections::{BTreeSet, HashMap},
-    io::{Read, Write},
-    os::unix::net::UnixStream,
+    io::Read,
     sync::OnceLock,
     time::{Duration, Instant},
 };
@@ -26,26 +25,42 @@ mod policy {
     type ResultCode = Result<(), StatusCode>;
     const DOWN: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
     const BAD: StatusCode = StatusCode::BAD_REQUEST;
-    fn rules() -> Result<&'static (RuleSet, RuleSet), StatusCode> {
-        static RULES: OnceLock<Option<(RuleSet, RuleSet)>> = OnceLock::new();
-        RULES
-            .get_or_init(|| {
-                let cfg: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read("/opt/argon/http.json").ok()?).ok()?;
-                let parse = |key: &str| RuleSet::from_json(&cfg[key].to_string()).ok();
-                Some((parse("request")?, parse("response")?))
-            })
-            .as_ref()
-            .ok_or(DOWN)
+    mod shared {
+        include!("shared.rs");
+        #[cfg(test)]
+        mod tests {
+            include!("shared_test.rs");
+        }
     }
-    fn rpc(token: &str, updates: Option<BTreeSet<String>>) -> std::io::Result<SessionReply> {
-        let mut s = UnixStream::connect(SESSION_SOCKET)?;
-        let t = Some(Duration::from_millis(200));
-        s.set_read_timeout(t)?;
-        s.set_write_timeout(t)?;
-        s.write_all(&serde_json::to_vec(&(token, updates))?)?;
-        s.shutdown(std::net::Shutdown::Write)?;
-        Ok(serde_json::from_reader(s.take(65537))?)
+    struct Engine {
+        rules: (RuleSet, RuleSet),
+        table: Option<shared::Table>,
+    }
+    static ENGINE: OnceLock<Option<Engine>> = OnceLock::new();
+    #[no_mangle]
+    pub extern "C" fn ar_init() -> i32 {
+        run(|| {
+            ENGINE
+                .get_or_init(|| {
+                    let bytes = std::fs::read("/opt/argon/http.json").ok()?;
+                    let cfg: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+                    let parse = |key: &str| RuleSet::from_json(&cfg[key].to_string()).ok();
+                    Some(Engine {
+                        rules: (parse("request")?, parse("response")?),
+                        table: shared::Table::attach(shared::PATH.as_ref(), &bytes).ok(),
+                    })
+                })
+                .as_ref()
+                .filter(|e| e.table.is_some())
+                .map(|_| ())
+                .ok_or(DOWN)
+        })
+    }
+    fn engine() -> Result<&'static Engine, StatusCode> {
+        ENGINE.get().and_then(Option::as_ref).ok_or(DOWN)
+    }
+    fn table() -> Result<&'static shared::Table, StatusCode> {
+        engine()?.table.as_ref().ok_or(DOWN)
     }
     fn run(f: impl FnOnce() -> ResultCode) -> i32 {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
@@ -136,7 +151,9 @@ mod policy {
             }
             remove_hop(&mut h);
             if !tx.token.is_empty() {
-                tx.prior = rpc(&tx.token, None).map_err(|_| DOWN)?.0
+                tx.prior = table()?
+                    .lookup(&tx.token, shared::now().map_err(|_| DOWN)?)
+                    .map_err(|_| DOWN)?
             }
             let mut doc = Document::default();
             for (name, v) in [
@@ -151,7 +168,7 @@ mod policy {
             for id in &tx.prior {
                 doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
             }
-            tx.hits = evaluate(&rules()?.0, &doc)?;
+            tx.hits = evaluate(&engine()?.rules.0, &doc)?;
             tx.response = true;
             Ok(())
         })
@@ -184,7 +201,7 @@ mod policy {
             for id in &tx.prior {
                 doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
             }
-            let ids = evaluate(&rules()?.1, &doc)?;
+            let ids = evaluate(&engine()?.rules.1, &doc)?;
             if (200..300).contains(&status) {
                 let remember: BTreeSet<_> = tx
                     .hits
@@ -194,7 +211,10 @@ mod policy {
                     .cloned()
                     .collect();
                 if !remember.is_empty() {
-                    if let Some(t) = rpc(&tx.token, Some(remember)).map_err(|_| DOWN)?.1 {
+                    if let Some(t) = table()?
+                        .commit(&tx.token, shared::now().map_err(|_| DOWN)?, &remember)
+                        .map_err(|_| DOWN)?
+                    {
                         tx.cookie=format!("{COOKIE_NAME}={t}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",TTL.as_secs()).into_bytes();
                     }
                 }

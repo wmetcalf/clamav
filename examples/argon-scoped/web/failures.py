@@ -32,10 +32,10 @@ with sandbox("none") as client:
         with sandbox("container:" + client) as d:
             setup(d, app, "http")
 
-            def post(args, port=port, d=d):
+            def post(args, port=port, d=d, route=""):
                 return execute(
                     d,
-                    f"curl --max-time 10 -so /dev/null -w '%{{http_code}}' {args} http://127.0.0.1:{port}/",
+                    f"curl --max-time 10 -so /dev/null -w '%{{http_code}}' {args} http://127.0.0.1:{port}/{route}",
                 )
 
             normal = "-F upload=@/fixtures/cross.zip"
@@ -59,18 +59,26 @@ with sandbox("none") as client:
         if (stage / "libargon_http.so").exists():
             with sandbox("container:" + client) as d:
                 setup(d, app, "native")
-                stop(d, "http-guard")
-                assert post("-d ok", d=d) == "204"
-                assert post("-d ok -H 'X-Inspect: argon-header-marker'", d=d) == "403"
-                assert (
-                    post("-d ok -H 'Cookie: __Host-argon=" + "1" * 32 + "'", d=d)
-                    == "503"
+                execute(
+                    d,
+                    "test ! -e /run/argon/session.sock && test -s /run/argon/sessions.v1",
                 )
+                # An accidental second initialization must leave live sessions intact.
+                assert post("-D /tmp/headers -d ok", d=d, route="begin") == "204"
                 assert (
                     execute(
                         d,
-                        f"curl --max-time 10 -so /dev/null -w '%{{http_code}}' -d ok http://127.0.0.1:{port}/begin",
+                        "if /opt/argon/http-guard --init-sessions 2>/dev/null; then echo reset; else echo protected; fi",
                     )
-                    == "503"
+                    == "protected"
                 )
-                print(app, "native session lookup and commit failed closed")
+                assert (
+                    post(
+                        r"""-H "Cookie: $(grep -Eo '__Host-argon=[0-9a-f]{32}' /tmp/headers)" -d ok""",
+                        d=d,
+                        route="finish",
+                    )
+                    == "403"
+                )
+                assert post("-d ok", d=d, route="finish") == "204"
+                print(app, "duplicate initialization refused and session intact")

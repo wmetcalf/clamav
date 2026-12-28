@@ -131,6 +131,3 @@ fn evaluate(rs: &RuleSet, doc: &Document) -> Result<Vec<String>, StatusCode> {
     }
     Ok(ids)
 }
-const SESSION_SOCKET: &str = "/run/argon/session.sock";
-type SessionRequest = (String, Option<BTreeSet<String>>);
-type SessionReply = (BTreeSet<String>, Option<String>);

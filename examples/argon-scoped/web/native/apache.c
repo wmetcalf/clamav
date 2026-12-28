@@ -1,4 +1,5 @@
 #include "httpd.h"
+#include "http_main.h"
 
 #include "apr_strings.h"
 #include "argon.h"
@@ -154,7 +155,14 @@ static int inspect(request_rec *r) {
   ap_add_output_filter("ARGON_OUT", s, r, r->connection);
   return DECLINED;
 }
+static void child_init(apr_pool_t *pool, server_rec *server) {
+  if (ar_init()) {
+    fprintf(stderr, "argon session initialization failed\n");
+    exit(APEXIT_CHILDFATAL);
+  }
+}
 static void hooks(apr_pool_t *pool) {
+  ap_hook_child_init(child_init, NULL, NULL, APR_HOOK_LAST);
   ap_register_input_filter("ARGON_IN", replay, NULL, AP_FTYPE_RESOURCE);
   ap_register_output_filter("ARGON_OUT", output, NULL, AP_FTYPE_RESOURCE);
   ap_hook_handler(inspect, NULL, NULL, APR_HOOK_REALLY_FIRST);

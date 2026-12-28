@@ -200,7 +200,16 @@ static ngx_int_t init(ngx_conf_t *cf) {
   ngx_http_top_body_filter = body;
   return NGX_OK;
 }
+static ngx_int_t worker_init(ngx_cycle_t *cycle) {
+  if (ngx_process == NGX_PROCESS_WORKER || ngx_process == NGX_PROCESS_SINGLE) {
+    if (ar_init()) {
+      ngx_log_error(NGX_LOG_EMERG, cycle->log, 0, "argon session initialization failed");
+      return NGX_ERROR;
+    }
+  }
+  return NGX_OK;
+}
 static ngx_http_module_t ctx = {NULL, init, NULL, NULL, NULL, NULL, NULL, NULL};
 ngx_module_t ngx_http_argon_module = {
-    NGX_MODULE_V1, &ctx, NULL, NGX_HTTP_MODULE,      NULL, NULL, NULL, NULL,
-    NULL,          NULL, NULL, NGX_MODULE_V1_PADDING};
+    NGX_MODULE_V1, &ctx, NULL, NGX_HTTP_MODULE, NULL, NULL, worker_init, NULL,
+    NULL, NULL, NULL, NGX_MODULE_V1_PADDING};

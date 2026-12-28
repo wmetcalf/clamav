@@ -139,8 +139,11 @@ async fn inspect(g: &Guard, req: Request<Incoming>) -> Result<Reply, StatusCode>
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args().nth(1).as_deref() == Some("--sessions") {
-        return Ok(serve_sessions()?);
+    if std::env::args().nth(1).as_deref() == Some("--init-sessions") {
+        return Ok(shared::create(
+            shared::PATH.as_ref(),
+            &std::fs::read("/opt/argon/http.json")?,
+        )?);
     }
     let config: serde_json::Value = serde_json::from_slice(&std::fs::read(
         std::env::args_os().nth(1).ok_or("expected rules")?,
@@ -196,35 +199,6 @@ mod tests {
     }
 }
 
-// Only session state crosses this socket. The parent directory is worker-private.
-fn serve_sessions() -> std::io::Result<()> {
-    use std::{io::Write, os::unix::net::UnixListener};
-    let mut sessions = Sessions::default();
-    let listener = UnixListener::bind(SESSION_SOCKET)?;
-    for conn in listener.incoming() {
-        let mut sock = conn?;
-        sock.set_read_timeout(Some(Duration::from_millis(100)))?;
-        sock.set_write_timeout(Some(Duration::from_millis(100)))?;
-        let mut msg = Vec::new();
-        if (&sock).take(65537).read_to_end(&mut msg).is_err() || msg.len() > 65536 {
-            continue;
-        }
-        let Ok((token, updates)) = serde_json::from_slice::<SessionRequest>(&msg) else {
-            continue;
-        };
-        let now = Instant::now();
-        let reply: SessionReply = match updates {
-            None => (sessions.lookup(&token, now), None),
-            Some(ids) if ids.iter().all(|id| id.starts_with("remember.")) => {
-                let Ok(t) = sessions.commit(&token, now, ids) else {
-                    continue;
-                };
-                (Default::default(), t)
-            }
-            _ => continue,
-        };
-        let _ = serde_json::to_writer(&mut sock, &reply);
-        let _ = sock.flush();
-    }
-    Ok(())
-}
+#[allow(dead_code)]
+#[path = "../shared.rs"]
+mod shared;

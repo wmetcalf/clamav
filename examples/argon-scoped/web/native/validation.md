@@ -27,7 +27,9 @@ page HTML. The earlier proxy-only report used 20 cases.
 The timed traffic is synthetic and uses fresh connections. It does not
 measure a production traffic mix or sustained session churn.
 
-## Observed outcomes
+## Original socket build outcomes at f6103494a
+
+See the [shared-memory follow-up](shared/README.md) for the current tests.
 
 Both suites completed with zero unexpected statuses across 241,200 timed
 requests, including 3,600 upload denials and 12,000 session denials.

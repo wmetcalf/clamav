@@ -1,5 +1,8 @@
 # In-process HTTP inspection
 
+**Current implementation** — [Shared-memory session results and reproduction](shared/README.md).
+The timing tables below describe the original socket build at f6103494a.
+
 These experimental modules use the same [Argon rules](../http.json) as the
 [Rust reverse proxy](../../src/bin/http-guard.rs). Both keep ModSecurity's
 phase 2 upload checks and the persistent ClamAV scanner. Loading a module
@@ -11,17 +14,15 @@ opts the **entire isolated test server** into inspection.
 | Request | Hyper buffers and evaluates | C passes headers and body to Rust. Apache replays the accepted body. NGINX reuses its buffered chain |
 | Origin | Hyper opens another HTTP connection | Web server proxies directly |
 | Response | Hyper checks the complete message | Output filters hold headers and data through the last buffer or EOS before releasing them |
-| Session | In-process map | Shared private Unix socket for token lookups and successful marker commits only |
+| Session | In-process map | Worker-local reads of a shared table and atomic marker updates |
 
 The [C ABI](argon.h) wraps a [Rust transaction](../../src/lib.rs) tied
-to the server request pool. Each worker process compiles the policy on
-first use. Each transaction owns its own request hits, prior session hits
-and bounded body. The session process receives tokens and marker IDs only.
-Ordinary requests without a token or new marker make no session RPC.
-Both paths share the cookie parser, session table, header mapping and
-diagnostic checks in [policy.rs](../../src/policy.rs).
+to the server request pool. Native workers compile rules and map the
+[session table](../../src/shared.rs) at startup. The Rust proxy retains
+its own in-process table. Both paths share cookie parsing, header mapping
+and diagnostic checks in [policy.rs](../../src/policy.rs).
 
-## Results
+## Historical results with a session socket
 
 The longer run recovered most ordinary throughput. Compared with the proxy,
 native inspection saved 55–57% CPU per ordinary request on NGINX and 25–27%
@@ -51,19 +52,19 @@ See [validation and failure tests](validation.md).
 * Buffer limit is 8 MiB per direction. Copies and full buffering can cost
   more than that per in-flight transaction. Set server concurrency and
   timeout limits separately. The modules have no proxy-wide semaphore.
-  File reads, matching and session IPC are synchronous and can stall an
-  event loop. Socket read/write timeouts do not bound the whole operation.
-* Rules load from /opt/argon/http.json. Restart workers to change them.
-  Keep /run/argon private to a single site with a trusted service account.
-  The shared session process serializes operations, stores at most 4,096
-  tokens for five minutes and forgets state on restart. A missing service
-  fails lookups and commits closed. A client can drop its cookie.
-  Sessions are advisory. Blocking a response cannot undo origin side effects.
+  File reads and matching can stall an event loop. Session lookups no
+  longer call a service. Upload scanning still uses its own worker socket.
+* The web modules require a private tmpfs table scoped to one site and
+  policy generation. See [lifecycle and limits](shared/README.md).
+  A client can drop its cookie. Sessions are advisory. Blocking a response
+  cannot undo origin side effects.
 * The code is a benchmark prototype. Native modules share the web server's
   crash boundary. Production use needs protocol and concurrency hardening,
   resource limits and review of the C and Rust interface.
 
-## Reproduce
+## Reproduce the original comparison
+
+Check out f6103494a for these historical results. For the updated build use the [new comparison](shared/README.md).
 
 Start with the [web build prerequisites](../README.md#reproduce), including
 the Docker test image and a COLD path to the original scanner. Run from

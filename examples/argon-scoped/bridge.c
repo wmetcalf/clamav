@@ -1,12 +1,16 @@
 #include <clamav.h>
 #include <string.h>
 extern int observe_pe(void *, uint64_t, uint64_t, const char *, const uint8_t *, size_t);
-struct run { void *user; int incomplete; };
+struct run {
+    void *user;
+    int incomplete;
+};
 
-static cl_error_t observe(cl_scan_layer_t *layer, void *opaque) {
-    struct run *r = opaque;
+static cl_error_t observe(cl_scan_layer_t *layer, void *opaque)
+{
+    struct run *r           = opaque;
     cl_scan_layer_t *parent = NULL;
-    cl_fmap_t *map = NULL;
+    cl_fmap_t *map          = NULL;
     char name[4097];
     const uint8_t *path = NULL;
     uint64_t id, pid;
@@ -34,8 +38,9 @@ incomplete:
     return CL_SUCCESS; /* never short-circuit ClamAV */
 }
 
-static cl_error_t alert_cb(cl_scan_layer_t *layer, void *opaque) {
-    struct run *r = opaque;
+static cl_error_t alert_cb(cl_scan_layer_t *layer, void *opaque)
+{
+    struct run *r    = opaque;
     const char *name = NULL;
     if (cl_scan_layer_get_last_alert(layer, &name) || !name ||
         strstr(name, "Heuristics.Limits.Exceeded.") == name ||
@@ -44,7 +49,8 @@ static cl_error_t alert_cb(cl_scan_layer_t *layer, void *opaque) {
     return CL_VIRUS; /* retain the original ClamAV alert */
 }
 
-struct cl_engine *make_engine(const char *db, int worker) {
+struct cl_engine *make_engine(const char *db, int worker)
+{
     unsigned int count = 0;
     if (cl_init(CL_INIT_DEFAULT)) return NULL;
     struct cl_engine *e = cl_engine_new();
@@ -53,25 +59,27 @@ struct cl_engine *make_engine(const char *db, int worker) {
     cl_engine_set_scan_callback(e, alert_cb, CL_SCAN_CALLBACK_ALERT);
     if ((worker && cl_engine_set_num(e, CL_ENGINE_MAX_SCANTIME, 4500)) ||
         cl_engine_set_num(e, CL_ENGINE_DISABLE_CACHE, 1) ||
-        cl_load(db,e,&count,CL_DB_STDOPT) || !count || cl_engine_compile(e)) {
+        cl_load(db, e, &count, CL_DB_STDOPT) || !count || cl_engine_compile(e)) {
         cl_engine_free(e);
         return NULL;
     }
     return e;
 }
 
-int scan(struct cl_engine *e, const char *path, int fd, void *user, int *alert) {
-    struct run r = {user,0};
+int scan(struct cl_engine *e, const char *path, int fd, void *user, int *alert)
+{
+    struct run r                   = {user, 0};
     struct cl_scan_options options = {0};
-    options.parse = ~0u;
-    options.general = CL_SCAN_GENERAL_ALLMATCHES | CL_SCAN_GENERAL_HEURISTICS;
-    options.heuristic = CL_SCAN_HEURISTIC_EXCEEDS_MAX | CL_SCAN_HEURISTIC_ENCRYPTED_ARCHIVE;
-    cl_verdict_t verdict = CL_VERDICT_NOTHING_FOUND;
-    const char *last = NULL;
-    cl_error_t rc = fd >= 0 ? cl_scandesc_ex(fd, NULL, &verdict, &last, NULL, e, &options,
-                                   &r, NULL, NULL, NULL, NULL, NULL) : cl_scanfile_ex(path, &verdict, &last, NULL, e, &options,
-                                   &r, NULL, NULL, NULL, NULL, NULL);
-    *alert = verdict == CL_VERDICT_STRONG_INDICATOR || verdict == CL_VERDICT_POTENTIALLY_UNWANTED;
+    options.parse                  = ~0u;
+    options.general                = CL_SCAN_GENERAL_ALLMATCHES | CL_SCAN_GENERAL_HEURISTICS;
+    options.heuristic              = CL_SCAN_HEURISTIC_EXCEEDS_MAX | CL_SCAN_HEURISTIC_ENCRYPTED_ARCHIVE;
+    cl_verdict_t verdict           = CL_VERDICT_NOTHING_FOUND;
+    const char *last               = NULL;
+    cl_error_t rc                  = fd >= 0 ? cl_scandesc_ex(fd, NULL, &verdict, &last, NULL, e, &options,
+                                                              &r, NULL, NULL, NULL, NULL, NULL)
+                                             : cl_scanfile_ex(path, &verdict, &last, NULL, e, &options,
+                                                              &r, NULL, NULL, NULL, NULL, NULL);
+    *alert                         = verdict == CL_VERDICT_STRONG_INDICATOR || verdict == CL_VERDICT_POTENTIALLY_UNWANTED;
     return rc != CL_SUCCESS || r.incomplete || (last && strstr(last, "Heuristics.Limits.Exceeded."));
 }
 
@@ -79,24 +87,35 @@ int scan(struct cl_engine *e, const char *path, int fd, void *user, int *alert) 
 #include <sys/socket.h>
 #include <unistd.h>
 // The receive buffer fits one or two fds on 64-bit systems. Reject extras.
-int worker_fd(int socket_fd, int *details) {
+int worker_fd(int socket_fd, int *details)
+{
     char tag;
-    struct iovec io = { &tag, 1 };
-    union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
-    struct msghdr msg = {.msg_iov=&io,.msg_iovlen=1,.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
-    if (recvmsg(socket_fd,&msg,MSG_CMSG_CLOEXEC)!=1) return -1;
-    *details = tag=='D';
-    int fd=-1, bad=(tag!='F' && tag!='D') || (msg.msg_flags&MSG_CTRUNC);
-    for (struct cmsghdr *h=CMSG_FIRSTHDR(&msg); h; h=CMSG_NXTHDR(&msg,h)) {
-        if (h->cmsg_level!=SOL_SOCKET || h->cmsg_type!=SCM_RIGHTS) continue;
-        size_t n=(h->cmsg_len-CMSG_LEN(0))/sizeof(int);
-        for (size_t i=0;i<n;i++) {
+    struct iovec io = {&tag, 1};
+    union {
+        struct cmsghdr align;
+        unsigned char bytes[CMSG_SPACE(sizeof(int))];
+    } control         = {0};
+    struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
+    if (recvmsg(socket_fd, &msg, MSG_CMSG_CLOEXEC) != 1) return -1;
+    *details = tag == 'D';
+    int fd = -1, bad = (tag != 'F' && tag != 'D') || (msg.msg_flags & MSG_CTRUNC);
+    for (struct cmsghdr *h = CMSG_FIRSTHDR(&msg); h; h = CMSG_NXTHDR(&msg, h)) {
+        if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
+        size_t n = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (size_t i = 0; i < n; i++) {
             int f;
-            memcpy(&f,CMSG_DATA(h)+i*sizeof(int),sizeof(int));
-            if (fd>=0) { close(f); bad=1; } else fd=f;
+            memcpy(&f, CMSG_DATA(h) + i * sizeof(int), sizeof(int));
+            if (fd >= 0) {
+                close(f);
+                bad = 1;
+            } else
+                fd = f;
         }
     }
-    if (bad && fd>=0) { close(fd); return -1; }
+    if (bad && fd >= 0) {
+        close(fd);
+        return -1;
+    }
     return fd;
 }
 #endif

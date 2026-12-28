@@ -1,5 +1,7 @@
 # ZIP sibling correlation with libclamav and Argon Matrix
 
+See [persistent workers and HTTP inspection](web/README.md) and the [benchmark](web/results/README.md) for the optional long-running version.
+
 This experimental Linux scanner uses libclamav callbacks. Build with the
 member-path accessor in this branch and Argon Matrix scoped correlation
 (d10049c). It does not change stock clamscan or clamd policy. The standard

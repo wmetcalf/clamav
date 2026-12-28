@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd /opt/argon
+export LD_LIBRARY_PATH="$PWD/lib" CVD_CERTS_DIR="$PWD/certs"
+umask 077
+exec ./worker db rules.json --serve

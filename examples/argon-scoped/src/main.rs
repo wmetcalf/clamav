@@ -9,8 +9,14 @@ use std::{
 };
 
 extern "C" {
-    fn make_engine(db: *const c_char) -> *mut c_void;
-    fn scan(engine: *mut c_void, path: *const c_char, user: *mut c_void, alert: *mut i32) -> i32;
+    fn make_engine(db: *const c_char, worker: i32) -> *mut c_void;
+    fn scan(
+        engine: *mut c_void,
+        path: *const c_char,
+        fd: i32,
+        user: *mut c_void,
+        alert: *mut i32,
+    ) -> i32;
     fn cl_engine_free(engine: *mut c_void) -> i32;
 }
 
@@ -113,9 +119,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let plan = Plan::from_json(&std::fs::read_to_string(&args[2])?)?;
     let db = CString::new(args[1].as_encoded_bytes())?;
-    let engine = unsafe { make_engine(db.as_ptr()) };
+    let worker = args[3] == "--serve";
+    let engine = unsafe { make_engine(db.as_ptr(), worker as i32) };
     if engine.is_null() {
         return Err("ClamAV initialization failed".into());
+    }
+    if worker {
+        return serve(&plan, Engine(engine));
     }
     let mut exit = 0;
     for path in &args[3..] {
@@ -126,6 +136,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             scan(
                 engine,
                 name.as_ptr(),
+                -1,
                 (&mut job as *mut Session<'_>).cast(),
                 &mut alert,
             )
@@ -146,4 +157,84 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         cl_engine_free(engine);
     }
     std::process::exit(exit)
+}
+
+// cl_engine_compile completes before workers start. Scans share only the
+// immutable engine and plan. Every descriptor owns its own callbacks/session.
+struct Engine(*mut c_void);
+unsafe impl Sync for Engine {}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        unsafe {
+            cl_engine_free(self.0);
+        }
+    }
+}
+extern "C" {
+    fn worker_fd(socket_fd: i32, details: *mut i32) -> i32;
+}
+impl Engine {
+    fn inspect(&self, plan: &Plan, conn: &std::os::unix::net::UnixStream) -> std::io::Result<()> {
+        use std::{
+            io::Write,
+            os::fd::{AsRawFd, FromRawFd},
+        };
+        let mut conn = conn;
+        conn.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        conn.set_write_timeout(Some(std::time::Duration::from_secs(1)))?;
+        let mut details = 0;
+        let fd = unsafe { worker_fd(conn.as_raw_fd(), &mut details) };
+        if fd < 0 {
+            return conn.write_all(b"2");
+        }
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let m = file.metadata()?;
+        if !m.is_file() || m.len() > 8 * 1024 * 1024 {
+            return conn.write_all(b"2");
+        }
+        let mut job = plan.session(Default::default());
+        let mut alert = 0;
+        let rc = unsafe {
+            scan(
+                self.0,
+                std::ptr::null(),
+                fd,
+                (&mut job as *mut Session<'_>).cast(),
+                &mut alert,
+            )
+        };
+        let r = job.finish(rc == 0);
+        let code = if !r.complete {
+            b'2'
+        } else if alert != 0 || !r.matches.is_empty() {
+            b'1'
+        } else {
+            b'0'
+        };
+        if details != 0 {
+            return conn.write_all(
+                serde_json::json!({"clamav_alert":alert!=0,"correlation":r})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+        conn.write_all(&[code])
+    }
+}
+fn serve(plan: &Plan, engine: Engine) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::net::UnixListener;
+    let listener = UnixListener::bind("/run/argon/scan.sock")?;
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| {
+                for conn in listener.incoming() {
+                    let Ok(c) = conn else { break };
+                    if let Err(e) = engine.inspect(plan, &c) {
+                        eprintln!("worker I/O: {e}")
+                    }
+                }
+            });
+        }
+    });
+    Err("listener stopped".into())
 }

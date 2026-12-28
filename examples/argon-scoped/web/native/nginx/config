@@ -1,0 +1,5 @@
+ngx_module_type=HTTP_AUX_FILTER
+ngx_module_name=ngx_http_argon_module
+ngx_module_srcs="$ngx_addon_dir/argon.c"
+ngx_module_libs="-L$ngx_addon_dir/.. -largon_http -Wl,-rpath,/opt/argon"
+. auto/module

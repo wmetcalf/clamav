@@ -1,0 +1,200 @@
+//! HTTP/1 inspection hop for the isolated, single-site example. No dynamic routing.
+use argon_matrix::RuleSet;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    body::{Bytes, Incoming},
+    header::*,
+    service::service_fn,
+    Request, Response, StatusCode,
+};
+use hyper_util::rt::TokioIo;
+use std::{
+    collections::{BTreeSet, HashMap},
+    convert::Infallible,
+    io::Read,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    time::timeout,
+};
+
+type Reply = Response<Full<Bytes>>;
+include!("../policy.rs");
+struct Guard {
+    request: RuleSet,
+    response: RuleSet,
+    sessions: Mutex<Sessions>,
+}
+
+fn response(code: StatusCode) -> Reply {
+    let mut r = Response::new(Full::new(Bytes::new()));
+    *r.status_mut() = code;
+    r
+}
+async fn read_body(body: Incoming) -> Result<Bytes, StatusCode> {
+    let collected = Limited::new(body, LIMIT)
+        .collect()
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    if collected.trailers().is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(collected.to_bytes())
+}
+async fn inspect(g: &Guard, req: Request<Incoming>) -> Result<Reply, StatusCode> {
+    let (mut parts, body) = req.into_parts();
+    if parts.uri.authority().is_some()
+        || parts.method == hyper::Method::CONNECT
+        || partial(&parts.headers)
+        || parts.headers.contains_key(UPGRADE)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if parts.headers.contains_key(TRAILER) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    remove_hop(&mut parts.headers)?;
+    if parts.headers.contains_key(CONTENT_ENCODING) {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let token = take_token(&mut parts.headers)?;
+    let prior = g.sessions.lock().unwrap().lookup(&token, Instant::now());
+    let body = read_body(body).await?;
+    let doc = request_document(
+        parts.method.as_str().as_bytes(),
+        &parts.uri,
+        &parts.headers,
+        body.to_vec(),
+        &prior,
+    );
+    let hits = evaluate(&g.request, &doc)?;
+    drop(doc);
+    parts.headers.remove(ACCEPT_ENCODING);
+    parts.version = hyper::Version::HTTP_11;
+    let upstream = TcpStream::connect("127.0.0.1:8183")
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let (mut tx, connection) = hyper::client::conn::http1::handshake(TokioIo::new(upstream))
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    tokio::spawn(async move {
+        let _ = timeout(Duration::from_secs(10), connection).await;
+    });
+    let res = tx
+        .send_request(Request::from_parts(parts, Full::new(body)))
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let (mut p, b) = res.into_parts();
+    if p.status == StatusCode::PARTIAL_CONTENT
+        || partial(&p.headers)
+        || reserved_cookie(&p.headers)
+        || p.headers.contains_key(TRAILER)
+    {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    remove_hop(&mut p.headers).map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if p.headers.contains_key(CONTENT_ENCODING) {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let b = read_body(b).await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let doc = response_document(p.status.as_u16(), &p.headers, b.to_vec(), &hits, &prior);
+    let response_hits = evaluate(&g.response, &doc)?;
+    if p.status.is_success() {
+        let remember = hits
+            .into_iter()
+            .chain(response_hits)
+            .filter(|id| id.starts_with("remember."))
+            .collect();
+        if let Some(token) = g
+            .sessions
+            .lock()
+            .unwrap()
+            .commit(&token, Instant::now(), remember)?
+        {
+            p.headers.append(
+                SET_COOKIE,
+                HeaderValue::from_str(&format!(
+                    "{COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",
+                    TTL.as_secs()
+                ))
+                .unwrap(),
+            );
+        }
+    }
+    Ok(Response::from_parts(p, Full::new(b)))
+}
+#[tokio::main(worker_threads = 2)]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--init-sessions") {
+        return Ok(shared::create(
+            shared::PATH.as_ref(),
+            &std::fs::read("/opt/argon/http.json")?,
+        )?);
+    }
+    let bytes = std::fs::read(std::env::args_os().nth(1).ok_or("expected rules")?)?;
+    shared::names(&bytes)?;
+    let (request, reply) = compile_policy(&bytes)?;
+    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--har")) {
+        return capture::replay(
+            &request,
+            &reply,
+            std::env::args_os().nth(3).ok_or("expected HAR path")?,
+        );
+    }
+    let g = Arc::new(Guard {
+        request,
+        response: reply,
+        sessions: Default::default(),
+    });
+    let listener = TcpListener::bind("127.0.0.1:8184").await?;
+    let permits = Arc::new(Semaphore::new(16));
+    loop {
+        let permit = permits.clone().acquire_owned().await?;
+        let (sock, _) = listener.accept().await?;
+        let g = g.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let svc = service_fn(move |req| {
+                let g = g.clone();
+                async move {
+                    let reply = timeout(Duration::from_secs(8), inspect(&g, req))
+                        .await
+                        .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT))
+                        .unwrap_or_else(response);
+                    Ok::<_, Infallible>(reply)
+                }
+            });
+            let _ = timeout(
+                Duration::from_secs(12),
+                hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(sock), svc),
+            )
+            .await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn session_expiry() {
+        let now = Instant::now();
+        let mut s = Sessions::default();
+        let issued = s
+            .commit("untrusted", now, ["remember.a".to_string()].into())
+            .unwrap()
+            .unwrap();
+        assert!(s.lookup("untrusted", now).is_empty());
+        assert_eq!(s.lookup(&issued, now).len(), 1);
+        assert!(s.lookup(&issued, now + TTL).is_empty());
+    }
+}
+
+#[allow(dead_code)]
+#[path = "../shared.rs"]
+mod shared;

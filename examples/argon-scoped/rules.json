@@ -1,0 +1,4 @@
+[
+  {"id":"Possible.Sideload.ImportedSibling","scope":"container",
+   "left":"pe.import","right":"pe.library","group_by":["directory","machine"],"distinct_objects":true}
+]

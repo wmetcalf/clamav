@@ -1,0 +1,22 @@
+[package]
+name = "argon-scoped-scan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[dependencies]
+libc = "0.2"
+argon-matrix = { path = "../argon-matrix", features = ["http-contract"] }
+object = { version = "0.37", default-features = false, features = ["read_core","pe","std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hyper = {version="1",features=["http1","client","server"]}
+hyper-util = {version="0.1",features=["tokio"]}
+http-body-util = "0.1"
+tokio = {version="1",features=["rt-multi-thread","macros","net","time","sync"]}
+[build-dependencies]
+cc = "1"
+[workspace]
+
+[lib]
+name = "argon_http"
+crate-type = ["cdylib"]

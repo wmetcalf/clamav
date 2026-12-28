@@ -77,6 +77,7 @@ CLAMAV_PUBLIC {
     cl_scan_layer_get_type;
     cl_scan_layer_get_recursion_level;
     cl_scan_layer_get_object_id;
+    cl_scan_layer_get_member_path;
     cl_scan_layer_get_last_alert;
     cl_scan_layer_get_attributes;
     cl_engine_set_scan_callback;

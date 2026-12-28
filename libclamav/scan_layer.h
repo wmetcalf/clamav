@@ -46,6 +46,9 @@ typedef struct cli_scan_layer {
     evidence_t evidence;                  /* Store signature matches for this layer and its children. */
     cl_verdict_t verdict;                 /* Verdict for this layer, e.g. CL_VERDICT_STRONG_INDICATOR, CL_VERDICT_NOTHING_FOUND, CL_VERDICT_TRUSTED. */
     char *tmpdir;                         /* The directory to store tmp files created when processing this layer. */
+    /* Range in this archive's fmap while a ZIP member is being processed. */
+    size_t active_name_offset;
+    size_t active_name_length;
     struct cli_scan_layer *parent;        /* Pointer to the parent layer, if any. */
 } cli_scan_layer_t;
 

@@ -835,6 +835,13 @@ extern cl_error_t cl_scan_layer_get_object_id(
     cl_scan_layer_t *layer,
     uint64_t *object_id_out);
 
+/** Raw untrusted ZIP local-header path during a direct child callback.
+ * NULL and zero length when unavailable. Use immediately, before another
+ * parent fmap access. Not NUL terminated. Never use as an extraction path.
+ */
+extern cl_error_t cl_scan_layer_get_member_path(cl_scan_layer_t *layer, const uint8_t **out, size_t *len);
+
+
 /**
  * @brief Get the last detected alert name from a scan layer.
  *

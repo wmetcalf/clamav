@@ -82,6 +82,7 @@ struct zip_record {
     uint16_t method;
     uint16_t flags;
     int encrypted;
+    uint16_t member_name_length;
     char *original_filename;
 };
 
@@ -743,6 +744,7 @@ static cl_error_t parse_local_file_header(
         } else {
             record->original_filename = CLI_STRNDUP(original_filename, strlen(original_filename));
         }
+        record->member_name_length = LOCAL_HEADER_flen;
         record->local_header_offset = loff;
         record->local_header_size   = zip - local_header;
         record->compressed_size     = csize;
@@ -1891,6 +1893,10 @@ cl_error_t cli_unzip(cli_ctx *ctx)
             zip_catalogue[i].local_header_offset + zip_catalogue[i].local_header_size,
             zip_catalogue[i].compressed_size);
 
+        /* Keep the untrusted archive path separate from filesystem names. */
+        cli_scan_layer_t *archive = &ctx->recursion_stack[ctx->recursion_level];
+        archive->active_name_offset = (size_t)zip_catalogue[i].local_header_offset + SIZEOF_LOCAL_HEADER;
+        archive->active_name_length = zip_catalogue[i].member_name_length;
         if (zip_catalogue[i].encrypted) {
             if (fmap_need_ptr_once(map, compressed_data, zip_catalogue[i].compressed_size)) {
                 status = zdecrypt(
@@ -1933,6 +1939,7 @@ cl_error_t cli_unzip(cli_ctx *ctx)
             }
         }
 
+        archive->active_name_length = 0;
         if (ctx->engine->maxfiles && num_files_unzipped >= ctx->engine->maxfiles) {
             // Note: this check piggybacks on the MaxFiles setting, but is not actually
             //   scanning these files or incrementing the ctx->scannedfiles count

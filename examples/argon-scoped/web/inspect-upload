@@ -1,0 +1,16 @@
+#!/bin/sh
+# Only from ModSecurity FILES_TMPNAMES. Never use the client file name.
+set -u
+base=/opt/argon
+export LD_LIBRARY_PATH="$base/lib" CVD_CERTS_DIR="$base/certs"
+case "${1-}" in
+    /var/tmp/argon/*) ;;
+    *) echo '0 invalid upload path'; exit 0 ;;
+esac
+if [ ! -f "$1" ] || [ -L "$1" ]; then echo '0 missing upload'; exit 0; fi
+/usr/bin/timeout -k 1s 5s "$base/argon-scoped-scan" "$base/db" "$base/rules.json" "$1" >/dev/null
+case $? in
+    0) echo '1 no match' ;;
+    1) echo '0 scan finding' ;;
+    *) echo '0 incomplete inspection' ;;
+esac

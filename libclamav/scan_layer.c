@@ -230,3 +230,17 @@ extern cl_error_t cl_scan_layer_get_attributes(
 done:
     return status;
 }
+
+cl_error_t cl_scan_layer_get_member_path(cl_scan_layer_t *layer, const uint8_t **out, size_t *len)
+{
+    cli_scan_layer_t *l = (cli_scan_layer_t *)layer;
+    if (!l || !out || !len)
+        return CL_ENULLARG;
+    *out = NULL;
+    *len = 0;
+    cli_scan_layer_t *parent = l->parent;
+    if (!parent || !parent->active_name_length)
+        return CL_SUCCESS;
+    return cl_fmap_get_data(parent->fmap, parent->active_name_offset,
+                            parent->active_name_length, out, len);
+}

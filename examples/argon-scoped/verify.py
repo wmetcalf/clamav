@@ -1,0 +1,36 @@
+"""Check real scan output or an isolated ModSecurity upload endpoint."""
+from pathlib import Path
+import json, subprocess, sys
+cases = "pair reverse nested duplicates otherdir cross parent longdir renamed exe dll fake invalid both marker wrongmachine ambiguous deep backslash notdll".split()
+positive = set("pair reverse nested duplicates both backslash".split())
+incomplete = {"invalid","deep","ambiguous"}
+native = {"marker","both","deep"}
+def blocked(k):
+    return k in positive | incomplete | native
+def http(port, names):
+    cmd=["curl","-sS","--max-time","12","-o","/dev/null","-w","%{http_code}"]
+    for i,k in enumerate(names):
+        cmd+=["-F",f"upload{i}=@{k}.zip"]
+    code=subprocess.check_output(cmd+[f"http://127.0.0.1:{port}/"],text=True)
+    assert code==("403" if any(map(blocked,names)) else "204"), (port,names,code)
+if sys.argv[1]=="web":
+    for port in [8181,8182]:
+        for name in cases:http(port,[name])
+        http(port,["exe","dll"])
+        http(port,["cross","nested"])
+        print(port,"22 checks passed")
+else:
+    for order in (cases,cases[::-1]):
+        p=subprocess.run([sys.argv[1],"test.ndb",sys.argv[2],*[k+".zip" for k in order]],capture_output=True,text=True)
+        assert p.returncode==2 and not p.stderr,(p.returncode,p.stderr[:500])
+        rows=list(map(json.loads,p.stdout.splitlines()))
+        assert len(rows)==len(cases)
+        for k,row in zip(order,rows):
+            assert row["file"]==k+".zip" and row["clamav_alert"]==(k in native),row
+            r=row["correlation"]
+            assert r["complete"]==(k not in incomplete),row
+            assert len(r["matches"])==(2 if k=="duplicates" else int(k in positive)),row
+            for m in r["matches"]:
+                assert m["group"][0]=="bin" and m["key"]=="helper.dll" and m["left"]!=m["right"]
+            if k=="duplicates":assert len({m['scope_id'] for m in r["matches"]})==2
+    print("20 archives passed in both root orders")

@@ -28,6 +28,13 @@ def post(path, want, h=None, b=b"", expected=b""):
 
 
 post("/argon-path-marker", 403)
+post("/encoding", 200, {"Accept-Encoding": "gzip"}, expected=b"absent")
+post(
+    "/",
+    204,
+    {"Content-Type": 'multipart/form-data; boundary="demo"'},
+    b'--demo\r\nContent-Disposition: form-data; name="x"\r\n\r\nok\r\n--demo--\r\n',
+)
 post("/argon-path-mark%65r", 403)
 post("/", 400, {"Range":"bytes=0-9"})
 post("/?id=argon-query-marker", 403)

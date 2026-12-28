@@ -26,6 +26,7 @@ class Handler(BaseHTTPRequestHandler):
             "/proof": b"reached"
             if getattr(self.server, "reached", False)
             else b"untouched",
+            "/encoding": (self.headers.get("Accept-Encoding") or "absent").encode(),
             "/cookies": (self.headers.get("Cookie") or "absent").encode(),
             "/long": b"x" * 65530 + b"ARGON_RESPONSE_MARKER",
             "/response": b"ARGON_RESPONSE_MARKER",

@@ -94,8 +94,7 @@ static ngx_int_t access_check(ngx_http_request_t *r)
         for (ngx_uint_t i = 0; i < part->nelts; i++, h++) {
             if (!h->hash)
                 continue;
-            if (named(h, "Accept-Encoding"))
-                h->hash = 0;
+            /* Do not clear Accept-Encoding hashes. The proxy needs them for suppression. */
             if (named(h, "Cookie")) {
                 if (!n) {
                     h->value.len = 0;

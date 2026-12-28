@@ -2,7 +2,7 @@
 
 Both HTTP implementations evaluated the same twelve rules. Each test
 server runs [the same transaction assertions](../transactions.py). The
-52 cases exercise all 12 rule IDs through observable outcomes, including
+54 cases exercise all 12 rule IDs through observable outcomes, including
 indirect hits used for correlation. We check the expected status,
 approved body bytes, cookie transitions and absence of selected origin
 markers and headers on denial. This compares externally observable
@@ -19,7 +19,7 @@ page HTML. The earlier proxy-only report used 20 cases.
 * Both request and response markers establish sessions. Wrong, missing
   and duplicate tokens, unrelated cookies and repeated requests check
   isolation and token stripping. A separate GET test records worker IDs.
-* [22 upload checks](../../verify.py) per stack include single and multipart
+* [25 upload checks](../../verify.py) per stack include single and multipart
   submissions. The warm scanner also compares 20 archives in both orders
   against the original CLI for ordered join records, completion and the
   native alert flag. This does not compare all native signature names.

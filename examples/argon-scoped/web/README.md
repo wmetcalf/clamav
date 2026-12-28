@@ -54,6 +54,11 @@ the cookie without a browser. It does not validate TLS.
 
 ## Limits and deployment considerations
 
+The example limits multipart uploads to eight extracted files per request
+and rejects file extraction limit errors. Keep the underlying extraction limit
+above eight. The native NGINX proxy requires the empty Accept-Encoding
+proxy_set_header directive shown in bench.py to request identity bodies.
+
 The example buffers up to 8 MiB per request and response and bounds concurrent
 connections to 16. It rejects encoded bodies, trailers and upgraded protocols.
 It is not intended for streaming, tunnels or arbitrary forward proxy traffic.

@@ -7,18 +7,21 @@ incomplete = {"invalid","deep","ambiguous"}
 native = {"marker","both","deep"}
 def blocked(k):
     return k in positive | incomplete | native
-def http(port, names):
+def http(port, names, expected=None):
     cmd=["curl","-sS","--max-time","12","-o","/dev/null","-w","%{http_code}"]
     for i,k in enumerate(names):
         cmd+=["-F",f"upload{i}=@{k}.zip"]
     code=subprocess.check_output(cmd+[f"http://127.0.0.1:{port}/"],text=True)
-    assert code==("403" if any(map(blocked,names)) else "204"), (port,names,code)
+    assert code==(expected or ("403" if any(map(blocked,names)) else "204")), (port,names,code)
 if sys.argv[1]=="web":
     for port in [8181,8182]:
         for name in cases:http(port,[name])
         http(port,["exe","dll"])
         http(port,["cross","nested"])
-        print(port,"22 checks passed")
+        http(port, ["cross"] * 8)
+        http(port, ["cross"] * 9, "400")
+        http(port, ["cross"] * 101, "400")
+        print(port,"25 checks passed")
 else:
     for order in (cases,cases[::-1]):
         p=subprocess.run([sys.argv[1],"test.ndb",sys.argv[2],*[k+".zip" for k in order]],capture_output=True,text=True)

@@ -3,7 +3,8 @@
 set -euo pipefail
 : "${CLAM_SRC:?}" "${CLAM_BUILD:?}" "${WORK:?}" "${SOCKET_STAGE:?}" "${BUILDER:?}"
 base=$(mktemp -d "$WORK/socket.XXXXXXXX")
-git -C "$CLAM_SRC" archive "${BASE_REV:-f6103494a}" examples/argon-scoped | tar -xC "$base"
+git -C "$CLAM_SRC" archive "${BASE_REV:-36aabdb7b}" examples/argon-scoped | tar -xC "$base"
+bash web/prepare-baseline.sh "$base"
 ln -s "$CLAM_SRC/libclamav" "$base/libclamav"
 ln -s "$CLAM_SRC/certs" "$base/certs"
 export WORK="$base/work" CLAM_SRC="$base" STAGE="$SOCKET_STAGE"

@@ -60,16 +60,22 @@ fn headers(doc: &mut Document, phase: &str, h: &HeaderMap) {
         );
     }
 }
-fn remove_hop(h: &mut HeaderMap) {
-    let named: Vec<_> = h
-        .get_all(CONNECTION)
-        .iter()
-        .filter_map(|x| x.to_str().ok())
-        .flat_map(|s| s.split(','))
-        .filter_map(|s| HeaderName::from_bytes(s.trim().as_bytes()).ok())
-        .collect();
-    for name in named {
-        h.remove(name);
+fn remove_hop(h: &mut HeaderMap) -> Result<(), StatusCode> {
+    // A native adapter cannot guarantee removal of arbitrary nominated
+    // fields on the forwarding hop. Reject unsupported nominations.
+    for value in h.get_all(CONNECTION) {
+        for name in value
+            .to_str()
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+            .split(',')
+        {
+            if !matches!(
+                name.trim().to_ascii_lowercase().as_str(),
+                "close" | "keep-alive"
+            ) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
     }
     for name in [
         "connection",
@@ -86,6 +92,7 @@ fn remove_hop(h: &mut HeaderMap) {
     ] {
         h.remove(name);
     }
+    Ok(())
 }
 // The correlation cookie is private to this hop and never sent to the origin.
 fn take_token(h: &mut HeaderMap) -> Result<String, StatusCode> {
@@ -98,7 +105,10 @@ fn take_token(h: &mut HeaderMap) -> Result<String, StatusCode> {
             .split(';')
             .map(str::trim)
         {
-            if let Some((COOKIE_NAME, v)) = part.split_once('=') {
+            if let Some((_, v)) = part
+                .split_once('=')
+                .filter(|(k, _)| k.trim() == COOKIE_NAME)
+            {
                 if token.is_some() || v.len() != 32 || !v.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(StatusCode::BAD_REQUEST);
                 }
@@ -118,16 +128,84 @@ fn take_token(h: &mut HeaderMap) -> Result<String, StatusCode> {
     Ok(token.unwrap_or_default())
 }
 fn evaluate(rs: &RuleSet, doc: &Document) -> Result<Vec<String>, StatusCode> {
+    let ids = match_ids(rs, doc)?;
+    if ids.iter().any(|id| id.starts_with("deny.")) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(ids)
+}
+fn match_ids(rs: &RuleSet, doc: &Document) -> Result<Vec<String>, StatusCode> {
     let (hits, d) = rs.scan_with_diagnostics(doc);
     if d.any_capped() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let mut ids = Vec::new();
-    for hit in hits {
-        if hit.rule_id.starts_with("deny.") {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        ids.push(hit.rule_id)
+    Ok(hits.into_iter().map(|hit| hit.rule_id).collect())
+}
+
+fn compile_policy(bytes: &[u8]) -> Result<(RuleSet, RuleSet), String> {
+    let config = crate::strict_json::parse(std::str::from_utf8(bytes).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if config.as_object().map(|m| m.len()) != Some(2)
+        || !config["request"].is_array()
+        || !config["response"].is_array()
+    {
+        return Err("expected request and response rule arrays".into());
     }
-    Ok(ids)
+    shared::names(bytes).map_err(|e| e.to_string())?;
+    let load = |key: &str| RuleSet::from_json(&config[key].to_string()).map_err(|e| e.to_string());
+    Ok((load("request")?, load("response")?))
+}
+
+fn reserved_cookie(h: &HeaderMap) -> bool {
+    h.get_all(SET_COOKIE).iter().any(|v| {
+        let name = v
+            .as_bytes()
+            .split(|&c| c == b'=' || c == b';')
+            .next()
+            .unwrap_or_default();
+        name.trim_ascii() == COOKIE_NAME.as_bytes()
+    })
+}
+
+fn request_document(
+    method: &[u8],
+    uri: &hyper::Uri,
+    h: &HeaderMap,
+    body: Vec<u8>,
+    prior: &BTreeSet<String>,
+) -> Document {
+    let mut doc = Document::default();
+    for (name, v) in [
+        ("request.method", method),
+        ("request.path", uri.path().as_bytes()),
+        ("request.query", uri.query().unwrap_or("").as_bytes()),
+    ] {
+        doc.push_bytes_buffer(name, v.to_vec());
+    }
+    headers(&mut doc, "request", h);
+    doc.push_bytes_buffer("request.body", body);
+    for id in prior {
+        doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
+    }
+    doc
+}
+
+fn response_document(
+    status: u16,
+    h: &HeaderMap,
+    body: Vec<u8>,
+    hits: &[String],
+    prior: &BTreeSet<String>,
+) -> Document {
+    let mut doc = Document::default();
+    doc.push_bytes_buffer("response.status", status.to_string().into_bytes());
+    headers(&mut doc, "response", h);
+    doc.push_bytes_buffer("response.body", body);
+    for id in hits {
+        doc.push_bytes_buffer("request.hit", format!("|{id}|").into_bytes());
+    }
+    for id in prior {
+        doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
+    }
+    doc
 }

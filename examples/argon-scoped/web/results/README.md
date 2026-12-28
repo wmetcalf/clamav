@@ -42,7 +42,7 @@ connection per request. Latencies include reading the response body.
 This is a local loopback HTTP test, without TLS, using a one-signature
 marker database and one scoped join. It is not production capacity testing.
 
-The baseline is d2b91ba1f built in release mode. The worker reuses the same
+The baseline is 27f31b2d8 built in release mode. The worker reuses the same
 patched libclamav and Argon d10049c, substituting a C descriptor client for
 the shell wrapper. The combined version adds the Rust HTTP/1 guard with
 eight request rules and four response rules. All stacks use Ubuntu 24.04.

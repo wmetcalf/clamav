@@ -80,8 +80,15 @@ and a readable host cgroup filesystem. Run from this directory.
 bash benchmark.sh
 ```
 
-This rebuilds the original release-mode executable from d2b91ba1f. To use
+This rebuilds the original release-mode executable from 27f31b2d8. To use
 an existing baseline, export COLD with its absolute path. The benchmark
 rotates three configurations across three rounds. To rerun the failure
 checks, point STAGE to the new WORK/waf.* directory and run
 `python3 failures.py`. The failure tests stop only disposable test processes.
+
+## Shared HTTP rules
+
+The [HTTP buffer contract](http-contract.md) applies to the native modules,
+the Rust proxy and offline HAR replay. Use a full checkout for historical
+benchmarks. The scripts pin each example revision in this branch and overlay
+the local archive helper to build with the public Argon Matrix dependency.

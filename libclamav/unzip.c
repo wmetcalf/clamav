@@ -997,6 +997,19 @@ static cl_error_t parse_central_directory_file_header(
             zip_scan_cb,
             record,
             NULL); /* file_record_size */
+        // An ambiguous member name is unavailable to correlation callbacks.
+        // Continue ordinary content scanning regardless of path validity.
+        if (status == CL_SUCCESS && record && record->member_name_length) {
+            size_t n = record->member_name_length;
+            const void *local = fmap_need_off(ctx->fmap, (size_t)record->local_header_offset + SIZEOF_LOCAL_HEADER, n);
+            const void *central = fmap_need_off(ctx->fmap, central_file_header_offset + SIZEOF_CENTRAL_HEADER, CENTRAL_HEADER_flen);
+            if (!local || !central || n != CENTRAL_HEADER_flen || memcmp(local, central, n))
+                record->member_name_length = 0;
+            if (local)
+                fmap_unneed_ptr(ctx->fmap, local, n);
+            if (central)
+                fmap_unneed_ptr(ctx->fmap, central, CENTRAL_HEADER_flen);
+        }
     } else {
         int i;
         size_t len;

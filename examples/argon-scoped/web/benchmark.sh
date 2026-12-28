@@ -8,7 +8,8 @@ export STAGE=$(mktemp -d "$WORK/waf.XXXXXXXX")
 if [[ -z "${COLD:-}" ]]; then
     # Rebuild the actual previous CLI from its own lockfile.
     baseline=$(mktemp -d "$WORK/original.XXXXXXXX")
-    git -C "$CLAM_SRC" archive d2b91ba1f examples/argon-scoped | tar -x -C "$baseline"
+    git -C "$CLAM_SRC" archive 27f31b2d8 examples/argon-scoped | tar -x -C "$baseline"
+    bash "$ex/web/prepare-baseline.sh" "$baseline"
     ln -s "$CLAM_SRC/libclamav" "$baseline/libclamav"
     WORK="$baseline/work" CLAM_SRC="$baseline" bash "$baseline/examples/argon-scoped/build.sh" --release --locked
     export COLD="$WORK/original-scanner"

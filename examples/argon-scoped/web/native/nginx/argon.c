@@ -170,7 +170,7 @@ static ngx_int_t body(ngx_http_request_t *r, ngx_chain_t *in) {
   if (!done)
     return NGX_OK;
   ngx_int_t rc = finish(r, s);
-  if (rc != NGX_OK || r->header_only)
+  if ((rc != NGX_OK && rc != NGX_AGAIN) || r->header_only)
     return rc;
   ngx_buf_t *b = ngx_calloc_buf(r->pool);
   if (!b)

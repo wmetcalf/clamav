@@ -132,3 +132,15 @@ fn killed_writer() {
     assert_eq!(slot.snapshot().unwrap().bits, [9; 4]);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn unpublished_slot_cannot_hide_a_colliding_session() {
+    let t = table();
+    let guard = t.slots[0].try_writer().unwrap();
+    let result = t.insert(N as u128, 1, [1, 0, 0, 0]);
+    drop(guard);
+    if let Ok(Some(id)) = result {
+        assert_eq!(t.lookup(&id, 2).unwrap(), markers(0));
+    }
+    assert_eq!(t.slots[1].snapshot().unwrap().expires, 0);
+}

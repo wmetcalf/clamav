@@ -5,7 +5,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/never":
             self.server.reached = True
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            body = bytearray()
+            while True:
+                size = int(self.rfile.readline(8192).split(b";")[0], 16)
+                if not size:
+                    if self.rfile.readline(8192) != b"\r\n":
+                        return self.send_error(400)
+                    break
+                if size < 0 or len(body) + size > 8 * 1024 * 1024:
+                    return self.send_error(413)
+                body.extend(self.rfile.read(size))
+                if self.rfile.read(2) != b"\r\n":
+                    return self.send_error(400)
+            body = bytes(body)
+        else:
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         payload = {
             "/echo": body,
             "/proof": b"reached"

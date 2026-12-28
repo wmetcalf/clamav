@@ -1,6 +1,6 @@
 # Native HTTP inspection, session recovery and Apache POST timing
 
-The socket reference is f6103494a. Shared v1 is ea0d106b2. Shared v2
+The socket reference is 36aabdb7b. Shared v1 is bf2cd43fa. Shared v2
 is the crash-recoverable build in this checkout. The Rust HTTP proxy
 continues to use its own process-local session map.
 
@@ -132,7 +132,7 @@ export SOCKET_STAGE=$(mktemp -d "$WORK/socket.XXXXXXXX")
 export PREV=$(mktemp -d "$WORK/previous.XXXXXXXX")
 export STAGE=$(mktemp -d "$WORK/current.XXXXXXXX")
 bash web/native/socket-baseline.sh
-BASE_REV=ea0d106b2 SOCKET_STAGE="$PREV" bash web/native/socket-baseline.sh
+BASE_REV=bf2cd43fa SOCKET_STAGE="$PREV" bash web/native/socket-baseline.sh
 bash build.sh --release --locked
 bash web/stage.sh
 bash web/native/build.sh

@@ -1,5 +1,6 @@
 //! Native server adapter. Each opaque handle is owned by one request pool.
 //! See web/native/argon.h for the pointer and buffer lifetime contract.
+mod strict_json;
 use argon_matrix::{Document, RuleSet};
 use hyper::{header::*, StatusCode};
 use std::{
@@ -25,7 +26,7 @@ mod policy {
     type ResultCode = Result<(), StatusCode>;
     const DOWN: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
     const BAD: StatusCode = StatusCode::BAD_REQUEST;
-    mod shared {
+    pub(crate) mod shared {
         include!("shared.rs");
         #[cfg(test)]
         mod tests {
@@ -45,10 +46,8 @@ mod policy {
             ENGINE
                 .get_or_init(|| {
                     let bytes = std::fs::read("/opt/argon/http.json").ok()?;
-                    let cfg: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-                    let parse = |key: &str| RuleSet::from_json(&cfg[key].to_string()).ok();
                     Some(Engine {
-                        rules: (parse("request")?, parse("response")?),
+                        rules: compile_policy(&bytes).ok()?,
                         table: shared::Table::attach(shared::PATH.as_ref(), &bytes).ok(),
                     })
                 })
@@ -135,6 +134,9 @@ mod policy {
     ) -> i32 {
         run(|| {
             let method = data(m, n);
+            if data(u, l).contains(&b'#') {
+                return Err(BAD);
+            }
             let uri = hyper::Uri::try_from(data(u, l)).map_err(|_| BAD)?;
             let mut h = std::mem::take(&mut tx.h);
             if uri.authority().is_some()
@@ -151,25 +153,13 @@ mod policy {
             if let Some(v) = h.get(COOKIE) {
                 tx.cookie = v.as_bytes().to_vec()
             }
-            remove_hop(&mut h);
+            remove_hop(&mut h)?;
             if !tx.token.is_empty() {
                 tx.prior = table()?
                     .lookup(&tx.token, shared::now().map_err(|_| DOWN)?)
                     .map_err(|_| DOWN)?
             }
-            let mut doc = Document::default();
-            for (name, v) in [
-                ("request.method", method),
-                ("request.path", uri.path().as_bytes()),
-                ("request.query", uri.query().unwrap_or("").as_bytes()),
-            ] {
-                doc.push_bytes_buffer(name, v.to_vec());
-            }
-            headers(&mut doc, "request", &h);
-            doc.push_bytes_buffer("request.body", std::mem::take(&mut tx.body));
-            for id in &tx.prior {
-                doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
-            }
+            let doc = request_document(method, &uri, &h, std::mem::take(&mut tx.body), &tx.prior);
             tx.hits = evaluate(&engine()?.rules.0, &doc)?;
             tx.response = true;
             Ok(())
@@ -184,25 +174,11 @@ mod policy {
     pub extern "C" fn ar_response(tx: &mut Tx, status: i32) -> i32 {
         run(|| {
             let h = &mut tx.h;
-            if h.contains_key(CONTENT_ENCODING)
-                || h.contains_key(TRAILER)
-                || h.get_all(SET_COOKIE)
-                    .iter()
-                    .any(|v| v.as_bytes().starts_with(b"__Host-argon="))
-            {
+            if h.contains_key(CONTENT_ENCODING) || h.contains_key(TRAILER) || reserved_cookie(h) {
                 return Err(StatusCode::BAD_GATEWAY);
             }
-            remove_hop(h);
-            let mut doc = Document::default();
-            doc.push_bytes_buffer("response.status", status.to_string().into_bytes());
-            headers(&mut doc, "response", h);
-            doc.push_bytes_buffer("response.body", tx.body.clone());
-            for id in &tx.hits {
-                doc.push_bytes_buffer("request.hit", format!("|{id}|").into_bytes());
-            }
-            for id in &tx.prior {
-                doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
-            }
+            remove_hop(h).map_err(|_| StatusCode::BAD_GATEWAY)?;
+            let doc = response_document(status as u16, h, tx.body.clone(), &tx.hits, &tx.prior);
             let ids = evaluate(&engine()?.rules.1, &doc)?;
             if (200..300).contains(&status) {
                 let remember: BTreeSet<_> = tx
@@ -260,6 +236,9 @@ mod policy {
             assert_eq!(take_token(&mut tx.h).unwrap(), token);
             assert_eq!(tx.h[COOKIE], "a=b; c=d");
             tx.h.append(SET_COOKIE, HeaderValue::from_static("ok=yes"));
+            tx.h.append(SET_COOKIE, HeaderValue::from_static("__Host-argon =x"));
+            assert_eq!(ar_response(&mut tx, 200), 502);
+            tx.h.clear();
             tx.h.append(SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
             assert_eq!(ar_response(&mut tx, 200), 502);
         }

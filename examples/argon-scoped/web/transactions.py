@@ -36,6 +36,8 @@ post(
 post("/response", 403)
 post("/response-header", 403)
 post("/review", 403)
+chunk = b"x" * 72000
+post("/echo", 200, {"Content-Type": "application/octet-stream"}, iter([chunk]), chunk)
 post("/unrelated", 200, expected=b"CROSS_MARKER")
 post("/binary", 200, expected=b"\x00\x80hello")
 post("/finish", 204)

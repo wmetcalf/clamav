@@ -1,4 +1,5 @@
 #include "httpd.h"
+#include "http_connection.h"
 #include "http_main.h"
 
 #include "apr_strings.h"
@@ -56,6 +57,10 @@ static void collect(state *s, apr_bucket_brigade *bb, int *done) {
     if (APR_BUCKET_IS_EOS(b)) {
       *done = 1;
       break;
+    }
+    if (AP_BUCKET_IS_ERROR(b) || AP_BUCKET_IS_EOC(b)) {
+      s->error = HTTP_BAD_GATEWAY;
+      continue;
     }
     if (APR_BUCKET_IS_METADATA(b) || s->error)
       continue;
@@ -140,8 +145,12 @@ static int inspect(request_rec *r) {
     s->data = apr_pmemdup(r->pool, v, s->left);
     ap_add_input_filter("ARGON_IN", s, r, r->connection);
   }
-  int e = ar_request(s->tx, r->method, strlen(r->method), r->unparsed_uri,
-                     strlen(r->unparsed_uri));
+  // Inspect Apache's normalized path with the query kept separate.
+  if (strchr(r->unparsed_uri, '#'))
+    return HTTP_BAD_REQUEST;
+  const char *path = ap_escape_uri(r->pool, r->uri);
+  const char *target = r->args ? apr_pstrcat(r->pool, path, "?", r->args, NULL) : path;
+  int e = ar_request(s->tx, r->method, strlen(r->method), target, strlen(target));
   if (e)
     return e;
   size_t n;

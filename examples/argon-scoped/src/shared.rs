@@ -77,7 +77,7 @@ const SIZE: usize = N * std::mem::size_of::<Slot>();
 fn unavailable() -> io::Error {
     io::Error::other("session table unavailable")
 }
-fn names(cfg: &[u8]) -> io::Result<Vec<String>> {
+pub(crate) fn names(cfg: &[u8]) -> io::Result<Vec<String>> {
     let v: serde_json::Value = serde_json::from_slice(cfg)?;
     let mut ids = BTreeSet::new();
     for phase in ["request", "response"] {
@@ -246,10 +246,18 @@ impl Table {
         let mut bytes = [0; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         let key = u128::from_ne_bytes(bytes);
+        self.insert(key, time, bits)
+    }
+    fn insert(&self, key: u128, time: u64, bits: [u64; WORDS]) -> io::Result<Option<String>> {
         for slot in self.probe(key) {
             let snap = slot.snapshot()?;
             if snap.expires <= time && slot.replace(snap.version, key, time + TTL_NS, bits) {
                 return Ok(Some(format!("{key:032x}")));
+            }
+            // Readers stop at the first virgin slot. If its owner dies before
+            // publication, no later insertion may depend on it becoming live.
+            if snap.expires == 0 {
+                return Err(unavailable());
             }
         }
         Err(unavailable())

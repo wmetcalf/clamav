@@ -1,7 +1,7 @@
 # In-process HTTP inspection
 
 **Current implementation** — [Apache POST measurements and crash recovery](recovery/README.md).
-The timing tables below describe the original socket build at f6103494a.
+The timing tables below describe the original socket build at 36aabdb7b.
 
 These experimental modules use the same [Argon rules](../http.json) as the
 [Rust reverse proxy](../../src/bin/http-guard.rs). Both keep ModSecurity's
@@ -64,7 +64,7 @@ See [validation and failure tests](validation.md).
 
 ## Reproduce the original comparison
 
-Check out f6103494a for these historical results. For the updated build use the [new comparison](recovery/README.md).
+Check out 36aabdb7b for these historical results. For the updated build use the [new comparison](recovery/README.md).
 
 Start with the [web build prerequisites](../README.md#reproduce), including
 the Docker test image and a COLD path to the original scanner. Run from

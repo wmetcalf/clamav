@@ -19,6 +19,8 @@ def call(path, expected, token=""):
     assert r.status == expected, (path,r.status,expected)
     return r.getheader("Set-Cookie","").split(";")[0]
 
+if PORT == 8182:
+    call("/rev%69ew",403)
 token = call("/begin",204)
 assert token.startswith("__Host-argon=")
 def test(i):

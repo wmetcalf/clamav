@@ -22,6 +22,10 @@ use tokio::{
 };
 
 type Reply = Response<Full<Bytes>>;
+#[path = "../har.rs"]
+mod har;
+#[path = "../strict_json.rs"]
+mod strict_json;
 include!("../policy.rs");
 struct Guard {
     request: RuleSet,
@@ -52,26 +56,23 @@ async fn inspect(g: &Guard, req: Request<Incoming>) -> Result<Reply, StatusCode>
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    remove_hop(&mut parts.headers);
+    if parts.headers.contains_key(TRAILER) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    remove_hop(&mut parts.headers)?;
     if parts.headers.contains_key(CONTENT_ENCODING) {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
     let token = take_token(&mut parts.headers)?;
     let prior = g.sessions.lock().unwrap().lookup(&token, Instant::now());
     let body = read_body(body).await?;
-    let mut doc = Document::default();
-    for (name, value) in [
-        ("request.method", parts.method.as_str()),
-        ("request.path", parts.uri.path()),
-        ("request.query", parts.uri.query().unwrap_or("")),
-    ] {
-        doc.push_bytes_buffer(name, value.as_bytes().to_vec());
-    }
-    headers(&mut doc, "request", &parts.headers);
-    doc.push_bytes_buffer("request.body", body.to_vec());
-    for id in &prior {
-        doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
-    }
+    let doc = request_document(
+        parts.method.as_str().as_bytes(),
+        &parts.uri,
+        &parts.headers,
+        body.to_vec(),
+        &prior,
+    );
     let hits = evaluate(&g.request, &doc)?;
     drop(doc);
     parts.headers.remove(ACCEPT_ENCODING);
@@ -90,29 +91,16 @@ async fn inspect(g: &Guard, req: Request<Incoming>) -> Result<Reply, StatusCode>
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let (mut p, b) = res.into_parts();
-    remove_hop(&mut p.headers);
+    if reserved_cookie(&p.headers) || p.headers.contains_key(TRAILER) {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    remove_hop(&mut p.headers)?;
     if p.headers.contains_key(CONTENT_ENCODING) {
         return Err(StatusCode::BAD_GATEWAY);
     }
     let b = read_body(b).await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let mut doc = Document::default();
-    doc.push_bytes_buffer("response.status", p.status.as_str().as_bytes().to_vec());
-    headers(&mut doc, "response", &p.headers);
-    doc.push_bytes_buffer("response.body", b.to_vec());
-    for id in &hits {
-        doc.push_bytes_buffer("request.hit", format!("|{id}|").into_bytes());
-    }
-    for id in &prior {
-        doc.push_bytes_buffer("session.hit", format!("|{id}|").into_bytes());
-    }
+    let doc = response_document(p.status.as_u16(), &p.headers, b.to_vec(), &hits, &prior);
     let response_hits = evaluate(&g.response, &doc)?;
-    if p.headers
-        .get_all(SET_COOKIE)
-        .iter()
-        .any(|v| v.as_bytes().starts_with(b"__Host-argon="))
-    {
-        return Err(StatusCode::BAD_GATEWAY);
-    }
     if p.status.is_success() {
         let remember = hits
             .into_iter()
@@ -145,12 +133,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &std::fs::read("/opt/argon/http.json")?,
         )?);
     }
-    let config: serde_json::Value = serde_json::from_slice(&std::fs::read(
+    let (request, reply) = compile_policy(&std::fs::read(
         std::env::args_os().nth(1).ok_or("expected rules")?,
     )?)?;
+    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--har")) {
+        return har::replay(
+            &request,
+            &reply,
+            std::env::args_os().nth(3).ok_or("expected HAR path")?,
+        );
+    }
     let g = Arc::new(Guard {
-        request: RuleSet::from_json(&config["request"].to_string())?,
-        response: RuleSet::from_json(&config["response"].to_string())?,
+        request,
+        response: reply,
         sessions: Default::default(),
     });
     let listener = TcpListener::bind("127.0.0.1:8184").await?;
